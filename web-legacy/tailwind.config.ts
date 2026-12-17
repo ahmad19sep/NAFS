@@ -95,9 +95,15 @@ const config: Config = {
         'pulse-gold': 'pulse-gold 2s ease-in-out infinite',
         'slide-up': 'slide-up 0.4s ease-out',
       },
+      spacing: {
+        // Layout tokens defined in globals.css (e.g. pb-dock-space, pl-sidebar-w)
+        'safe-t': 'var(--safe-top)',
+        'safe-b': 'var(--safe-bottom)',
+        'sidebar-w': 'var(--sidebar-w)',
+      },
       fontFamily: {
-        sans: ['var(--font-inter)'],
-        display: ['var(--font-display)'],
+        sans: ['var(--font-inter)', 'system-ui', '-apple-system', 'Segoe UI', 'sans-serif'],
+        display: ['var(--font-display)', 'var(--font-inter)', 'system-ui', 'sans-serif'],
         arabic: ['var(--font-arabic)'],
       },
     },

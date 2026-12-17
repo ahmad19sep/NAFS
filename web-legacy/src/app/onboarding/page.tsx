@@ -5,7 +5,8 @@ export const dynamic = 'force-dynamic'
 import { useState, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { Check } from 'lucide-react'
+import { Check, ChevronLeft, ArrowRight, Loader2, Moon, Dumbbell, Flame, Target, Smartphone } from 'lucide-react'
+import { SkeletonList } from '@/components/ui/Skeleton'
 import { cn } from '@/lib/utils'
 
 // No prayers here — prayers live in Daily Tasks on the home screen
@@ -20,6 +21,14 @@ const STARTER_HABITS = [
   { name: 'Cold Shower', emoji: '🚿', type: 'simple', target_value: 1, time_target_mins: 0, unit: '', category: 'discipline', score_weight: 1 },
   { name: 'Quran Reading', emoji: '📖', type: 'counter', target_value: 5, time_target_mins: 20, unit: 'pages', category: 'islamic', score_weight: 3 },
   { name: 'Dhikr', emoji: '📿', type: 'counter', target_value: 100, time_target_mins: 10, unit: 'count', category: 'islamic', score_weight: 2 },
+]
+
+const FEATURES = [
+  { icon: Moon, title: 'Daily tasks + 5 Prayers', desc: 'Tap each prayer daily. Miss one — your score drops.' },
+  { icon: Dumbbell, title: 'Habits with time tracking', desc: 'Set a time target per habit, log actual time done.' },
+  { icon: Flame, title: 'Challenges — strict mode', desc: 'Photo proof required. Miss one day — challenge ends.' },
+  { icon: Target, title: 'Goals with AI plan', desc: 'Set a goal, AI builds your step-by-step action plan.' },
+  { icon: Smartphone, title: 'Screen time tracking', desc: 'Upload screenshot — AI reads which apps you used most.' },
 ]
 
 export default function OnboardingPage() {
@@ -99,130 +108,138 @@ export default function OnboardingPage() {
   }
 
   if (loading) return (
-    <div className="flex min-h-screen items-center justify-center bg-background">
-      <div className="h-8 w-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
+    <div className="min-h-app flex flex-col" aria-busy="true" aria-label="Loading">
+      <div className="pt-safe"><div className="h-1 w-full bg-white/10" /></div>
+      <div className="page-shell-narrow flex-1 space-y-6 pt-[4.5rem]">
+        <div className="skeleton h-20 w-20 rounded-3xl" />
+        <div className="space-y-3">
+          <div className="skeleton h-7 w-2/3" />
+          <div className="skeleton h-4 w-full opacity-70" />
+          <div className="skeleton h-4 w-5/6 opacity-70" />
+        </div>
+        <SkeletonList rows={5} />
+      </div>
     </div>
   )
 
   const firstName = userName.split(' ')[0]
+  const selectedPoints = STARTER_HABITS
+    .filter((h) => selectedHabits.includes(h.name))
+    .reduce((s, h) => s + h.score_weight, 0)
 
   return (
-    <div className="flex min-h-screen flex-col bg-background">
-      {/* Progress */}
-      <div className="h-1 w-full bg-white/10">
-        <div className="h-full bg-gradient-to-r from-primary to-gold transition-all duration-500"
-          style={{ width: `${(step / 2) * 100}%` }} />
-      </div>
-      <div className="flex items-center justify-between px-6 py-4">
-        <button onClick={() => step > 1 && setStep(1)}
-          className={cn('text-sm text-muted-foreground', step === 1 && 'opacity-0 pointer-events-none')}>
-          ← Back
-        </button>
-        <span className="text-xs text-muted-foreground">{step} / 2</span>
-        <div className="w-10" />
+    <div className="min-h-app flex flex-col">
+      {/* Progress + step bar, pinned and clear of the notch */}
+      <div className="sticky top-0 z-30 bg-background pt-safe">
+        <div className="h-1 w-full bg-white/10" role="progressbar" aria-valuemin={0} aria-valuemax={2} aria-valuenow={step}
+          aria-label="Onboarding progress">
+          <div className="h-full bg-gradient-to-r from-primary to-gold transition-[width] duration-500"
+            style={{ width: `${(step / 2) * 100}%` }} />
+        </div>
+        <div className="page-shell-narrow flex min-h-[52px] items-center justify-between">
+          <button type="button" onClick={() => step > 1 && setStep(1)}
+            aria-hidden={step === 1} tabIndex={step === 1 ? -1 : 0}
+            className={cn('btn btn-ghost -ml-3 px-3', step === 1 && 'pointer-events-none opacity-0')}>
+            <ChevronLeft size={18} aria-hidden /> Back
+          </button>
+          <span className="text-xs font-medium tabular-nums text-muted-foreground">{step} / 2</span>
+          <div className="w-[76px]" aria-hidden />
+        </div>
       </div>
 
-      <div className="flex-1 overflow-y-auto px-6 pb-10">
+      <div className="page-shell-narrow flex flex-1 flex-col">
 
         {/* Step 1: Welcome */}
         {step === 1 && (
-          <div className="space-y-8 pt-4 animate-slide-up">
+          <div key="step-1" className="anim-up flex flex-1 flex-col gap-7 pb-[calc(var(--safe-bottom)+1.5rem)] pt-3">
             <div>
-              <div className="flex h-20 w-20 items-center justify-center rounded-3xl bg-primary/80 glow-teal mb-6">
-                <span className="arabic text-4xl text-gold">ن</span>
+              <div className="glow-teal mb-5 flex h-20 w-20 items-center justify-center rounded-3xl bg-primary/80">
+                <span className="arabic text-4xl text-gold" aria-hidden>ن</span>
               </div>
-              <h2 className="text-2xl font-bold text-foreground">
-                Bismillah, {firstName} 👋
-              </h2>
-              <p className="mt-2 text-muted-foreground leading-relaxed">
-                Ascend tracks your prayers, habits, challenges and goals — all in one place.
+              <h1 className="text-2xl font-bold leading-tight text-foreground md:text-[28px]">
+                Bismillah, {firstName}
+              </h1>
+              <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">
+                NAFS tracks your prayers, habits, challenges and goals — all in one place.
                 AI analyzes your day every evening and shows where you&apos;re falling behind.
               </p>
             </div>
 
-            <div className="space-y-3">
-              {[
-                { emoji: '🕌', title: 'Daily tasks + 5 Prayers', desc: 'Tap each prayer daily. Miss one — your score drops.' },
-                { emoji: '💪', title: 'Habits with time tracking', desc: 'Set a time target per habit, log actual time done.' },
-                { emoji: '🔥', title: 'Challenges — strict mode', desc: 'Photo proof required. Miss one day — challenge ends.' },
-                { emoji: '⭐', title: 'Goals with AI plan', desc: 'Set a goal, AI builds your step-by-step action plan.' },
-                { emoji: '📱', title: 'Screen time tracking', desc: 'Upload screenshot — AI reads which apps you used most.' },
-              ].map((f) => (
-                <div key={f.title} className="nafs-card p-4 flex items-center gap-3">
-                  <span className="text-2xl flex-shrink-0">{f.emoji}</span>
-                  <div>
-                    <p className="font-semibold text-sm text-foreground">{f.title}</p>
-                    <p className="text-xs text-muted-foreground">{f.desc}</p>
+            <ul className="nafs-card list-group">
+              {FEATURES.map(({ icon: Icon, title, desc }) => (
+                <li key={title} className="flex min-h-[64px] items-center gap-3 px-4 py-3">
+                  <span className="icon-tile icon-tile-gold" aria-hidden><Icon size={18} /></span>
+                  <div className="min-w-0 flex-1">
+                    <p className="text-[15px] font-semibold leading-snug text-foreground">{title}</p>
+                    <p className="mt-0.5 text-[13px] leading-snug text-muted-foreground">{desc}</p>
                   </div>
-                </div>
+                </li>
               ))}
-            </div>
+            </ul>
 
-            <button onClick={() => setStep(2)}
-              className="w-full rounded-xl bg-primary py-4 font-semibold text-white
-                         hover:bg-teal-light transition-all active:scale-95">
-              Get started →
+            <button type="button" onClick={() => setStep(2)}
+              className="btn btn-gold btn-lg btn-block mt-auto">
+              Get started <ArrowRight size={18} aria-hidden />
             </button>
           </div>
         )}
 
         {/* Step 2: Habits */}
         {step === 2 && (
-          <div className="space-y-4 pt-4 animate-slide-up">
+          <div key="step-2" className="anim-up flex flex-1 flex-col gap-4 pt-3">
             <div>
-              <h2 className="text-2xl font-bold text-foreground">Pick your habits</h2>
-              <p className="mt-1.5 text-sm text-muted-foreground">
+              <h1 className="text-2xl font-bold leading-tight text-foreground md:text-[28px]">Pick your habits</h1>
+              <p className="mt-1.5 text-sm leading-relaxed text-muted-foreground">
                 These are things you want to do regularly — not daily tasks like prayers.
                 Each habit has a score weight that adds to your daily total.
               </p>
             </div>
 
-            <div className="space-y-2">
+            <div className="grid grid-cols-1 gap-2 md:grid-cols-2 md:gap-3">
               {STARTER_HABITS.map((h) => {
                 const isSelected = selectedHabits.includes(h.name)
                 return (
-                  <button key={h.name} onClick={() => toggleHabit(h.name)}
+                  <button key={h.name} type="button" onClick={() => toggleHabit(h.name)}
+                    role="checkbox" aria-checked={isSelected}
                     className={cn(
-                      'flex items-center gap-3 w-full rounded-2xl border p-4 text-left transition-all active:scale-[0.98]',
+                      'pressable flex min-h-[64px] w-full items-center gap-3 rounded-2xl border px-4 py-3 text-left transition-colors',
                       isSelected
-                        ? 'border-primary/60 bg-primary/15'
-                        : 'border-white/10 bg-white/5 hover:border-white/20'
+                        ? 'border-gold/50 bg-gold/10'
+                        : 'border-white/10 bg-white/5 active:bg-white/10'
                     )}>
-                    <span className="text-2xl flex-shrink-0">{h.emoji}</span>
-                    <div className="flex-1 min-w-0">
-                      <p className="font-medium text-sm text-foreground">{h.name}</p>
-                      <p className="text-xs text-muted-foreground mt-0.5">
+                    <span className="flex-shrink-0 text-2xl" aria-hidden>{h.emoji}</span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[15px] font-medium leading-snug text-foreground">{h.name}</p>
+                      <p className="mt-0.5 text-xs tabular-nums text-muted-foreground">
                         {h.time_target_mins > 0 ? `${h.time_target_mins} min/day · ` : ''}
                         {h.score_weight} pt{h.score_weight !== 1 ? 's' : ''}
                       </p>
                     </div>
-                    <div className={cn(
-                      'h-6 w-6 rounded-full border-2 flex-shrink-0 flex items-center justify-center transition-all',
-                      isSelected ? 'border-primary bg-primary' : 'border-white/20'
+                    <div aria-hidden className={cn(
+                      'flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full border-2 transition-colors',
+                      isSelected ? 'border-gold bg-gold' : 'border-white/25'
                     )}>
-                      {isSelected && <Check size={14} className="text-white" />}
+                      {isSelected && <Check size={14} strokeWidth={3} className="text-[#0b1a2b]" />}
                     </div>
                   </button>
                 )
               })}
             </div>
 
-            <p className="text-xs text-muted-foreground text-center pb-2">
+            <p className="text-center text-xs text-muted-foreground">
               You can skip this and add habits later from the Habits tab.
             </p>
 
-            <div className="sticky bottom-0 bg-background pt-3 pb-2 space-y-2">
-              <div className="flex justify-between text-xs text-muted-foreground px-1">
+            {/* Pinned action bar; solid so the list scrolls cleanly beneath it */}
+            <div className="sticky bottom-0 z-20 -mx-4 mt-auto space-y-2 border-t border-white/[0.08] bg-background px-4 pb-[calc(var(--safe-bottom)+0.75rem)] pt-3 md:-mx-6 md:px-6">
+              <div className="flex justify-between gap-3 px-1 text-xs tabular-nums text-muted-foreground" aria-live="polite">
                 <span>{selectedHabits.length} selected</span>
-                <span>
-                  +{STARTER_HABITS.filter((h) => selectedHabits.includes(h.name)).reduce((s, h) => s + h.score_weight, 0)} pts to daily score
-                </span>
+                <span>+{selectedPoints} pts to daily score</span>
               </div>
-              <button onClick={finish} disabled={saving}
-                className="w-full rounded-xl bg-gradient-to-r from-primary to-teal-light py-4
-                           font-bold text-white shadow-lg transition-all hover:opacity-90
-                           disabled:opacity-50 active:scale-95">
-                {saving ? 'Setting up Ascend…' : "Let's go — بسم الله"}
+              <button type="button" onClick={finish} disabled={saving} aria-busy={saving}
+                className="btn btn-gold btn-lg btn-block">
+                {saving && <Loader2 size={18} className="animate-spin" aria-hidden />}
+                {saving ? 'Setting up NAFS…' : "Let's go — بسم الله"}
               </button>
             </div>
           </div>

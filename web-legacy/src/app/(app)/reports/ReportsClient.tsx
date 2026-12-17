@@ -8,6 +8,8 @@ import {
   ChevronLeft, ChevronRight, Printer, ExternalLink, FileText,
   Sparkles, Loader2, RefreshCw,
 } from 'lucide-react'
+import PageHeader from '@/components/ui/PageHeader'
+import EmptyState from '@/components/ui/EmptyState'
 import { cn } from '@/lib/utils'
 import {
   prettyDate,
@@ -44,13 +46,13 @@ function clamp(n: number) { return Math.max(0, Math.min(100, n)) }
 
 function Card({ title, note, children }: { title: string; note?: string; children: React.ReactNode }) {
   return (
-    <div className="nafs-card p-4">
+    <section className="nafs-card mb-4 break-inside-avoid p-4 md:mb-5 md:p-5">
       <div className="mb-3 flex items-baseline justify-between gap-2">
-        <h2 className="text-sm font-semibold text-foreground">{title}</h2>
-        {note && <span className="flex-shrink-0 text-[10px] text-muted-foreground">{note}</span>}
+        <h2 className="section-title min-w-0 truncate">{title}</h2>
+        {note && <span className="flex-shrink-0 text-[11px] tabular-nums text-muted-foreground">{note}</span>}
       </div>
       {children}
-    </div>
+    </section>
   )
 }
 
@@ -72,10 +74,10 @@ function Delta({ value, unit = 'pts' }: { value: number | null; unit?: string })
 /** One ratio against a limit. One hue — never a value ramp. */
 function Meter({ label, right, pct }: { label: string; right: string; pct: number }) {
   return (
-    <div className="mb-2.5">
-      <div className="mb-1 flex items-center justify-between gap-2">
-        <span className="truncate text-xs text-foreground">{label}</span>
-        <span className="flex-shrink-0 text-[10px] tabular-nums text-muted-foreground">{right}</span>
+    <div className="mb-3 last:mb-0">
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <span className="min-w-0 truncate text-[13px] text-foreground">{label}</span>
+        <span className="flex-shrink-0 text-[11px] tabular-nums text-muted-foreground">{right}</span>
       </div>
       <div className="h-1.5 rounded-full" style={{ background: TRACK }}>
         <div className="h-full rounded-full" style={{ width: `${clamp(pct)}%`, background: NOW }} />
@@ -210,65 +212,59 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
   const countRows = d.comparison.filter((c) => c.unit !== '%')
 
   return (
-    <div className="mx-auto max-w-md space-y-4 px-4 pb-32">
-      {/* Header */}
-      <div className="flex items-center gap-3 pt-3">
-        <Link href="/dashboard"
-          className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-white/5 transition-colors hover:bg-white/10">
-          <ChevronLeft size={16} className="text-muted-foreground" />
-        </Link>
-        <div className="flex-1">
-          <p className="text-xs text-muted-foreground">Detailed progress you can print</p>
-          <h1 className="text-2xl font-bold text-foreground">Reports</h1>
-        </div>
-        <FileText size={20} className="text-gold" />
-      </div>
+    <div className="page-shell page-stack">
+      <PageHeader
+        title="Reports"
+        subtitle="Detailed progress you can print"
+        backHref="/dashboard"
+        actions={<FileText size={20} className="mr-1 text-gold" aria-hidden />}
+      />
 
-      {/* Weekly / monthly */}
-      <div className="grid grid-cols-2 gap-2">
-        {(['weekly', 'monthly'] as ReportPeriod[]).map((p) => (
-          <Link key={p} href={href(p, 0)} scroll={false}
-            className={cn('rounded-xl border py-2 text-center text-sm font-semibold capitalize transition-all',
-              d.period === p
-                ? 'border-gold/50 bg-gold/10 text-gold'
-                : 'border-white/10 bg-white/5 text-muted-foreground hover:border-white/20'
-            )}>
-            {p}
+      <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        {/* Weekly / monthly */}
+        <nav className="segmented md:w-64" aria-label="Report period">
+          {(['weekly', 'monthly'] as ReportPeriod[]).map((p) => (
+            <Link key={p} href={href(p, 0)} scroll={false}
+              aria-current={d.period === p ? 'page' : undefined}
+              className={cn('segmented-item min-h-[40px] capitalize', d.period === p && 'active')}>
+              {p}
+            </Link>
+          ))}
+        </nav>
+
+        {/* Period stepper */}
+        <div className="flex items-center justify-between gap-2 md:justify-end">
+          <Link href={href(d.period, d.offset + 1)} scroll={false}
+            aria-label={`Previous ${unit}`} className="icon-btn icon-btn-solid">
+            <ChevronLeft size={18} aria-hidden />
           </Link>
-        ))}
-      </div>
-
-      {/* Period stepper */}
-      <div className="flex items-center justify-between">
-        <Link href={href(d.period, d.offset + 1)} scroll={false}
-          className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-white/5 transition-colors hover:bg-white/10">
-          <ChevronLeft size={16} className="text-muted-foreground" />
-        </Link>
-        <div className="text-center">
-          <p className="text-sm font-semibold text-foreground">{d.label}</p>
-          <p className="text-[10px] text-muted-foreground">
-            {d.offset === 0 ? `This ${unit}` : d.offset === 1 ? `Last ${unit}` : `${d.offset} ${unit}s ago`}
-          </p>
+          <div className="min-w-0 text-center md:min-w-[11rem]">
+            <p className="truncate text-[15px] font-semibold text-foreground">{d.label}</p>
+            <p className="text-xs text-muted-foreground">
+              {d.offset === 0 ? `This ${unit}` : d.offset === 1 ? `Last ${unit}` : `${d.offset} ${unit}s ago`}
+            </p>
+          </div>
+          {d.offset === 0 ? (
+            <span className="icon-btn icon-btn-solid opacity-30" aria-hidden>
+              <ChevronRight size={18} />
+            </span>
+          ) : (
+            <Link href={href(d.period, d.offset - 1)} scroll={false}
+              aria-label={`Next ${unit}`} className="icon-btn icon-btn-solid">
+              <ChevronRight size={18} aria-hidden />
+            </Link>
+          )}
         </div>
-        {d.offset === 0 ? (
-          <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/5 bg-white/[0.02] opacity-30">
-            <ChevronRight size={16} className="text-muted-foreground" />
-          </span>
-        ) : (
-          <Link href={href(d.period, d.offset - 1)} scroll={false}
-            className="flex h-9 w-9 items-center justify-center rounded-xl border border-white/10 bg-white/5 transition-colors hover:bg-white/10">
-            <ChevronRight size={16} className="text-muted-foreground" />
-          </Link>
-        )}
       </div>
 
+      <div className={cn('grid grid-cols-1 items-start gap-4 md:gap-5', d.days_logged > 0 && 'lg:grid-cols-2')}>
       {/* Hero — the one number the report leads with */}
-      <div className="nafs-card border-l-2 p-4" style={{ borderLeftColor: NOW }}>
-        <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+      <div className="nafs-card border-l-2 p-5" style={{ borderLeftColor: NOW }}>
+        <p className="section-header">
           Average daily score
         </p>
-        <div className="flex items-end gap-3">
-          <span className="text-[52px] font-extrabold leading-none tracking-tight" style={{ color: NOW }}>
+        <div className="mt-1 flex flex-wrap items-end gap-x-3 gap-y-1">
+          <span className="text-[52px] font-extrabold leading-none tracking-tight tabular-nums" style={{ color: NOW }}>
             {d.avg_score}<span className="text-2xl font-bold">%</span>
           </span>
           <div className="pb-1.5 text-xs">
@@ -284,15 +280,15 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
             )}
           </div>
         </div>
-        <div className="mt-3 grid grid-cols-3 gap-2 border-t border-white/10 pt-3 text-center">
+        <div className="mt-4 grid grid-cols-3 gap-2 border-t border-white/10 pt-4 text-center">
           {[
             [`${d.days_logged}/${d.days_elapsed}`, 'Days logged'],
             [`${d.strong_days}`, 'Strong days'],
             [`${d.best_streak}d`, 'Best streak'],
           ].map(([v, l]) => (
             <div key={l}>
-              <p className="text-lg font-bold leading-tight text-foreground">{v}</p>
-              <p className="text-[9px] uppercase tracking-wider text-muted-foreground">{l}</p>
+              <p className="text-lg font-bold leading-tight tabular-nums text-foreground">{v}</p>
+              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">{l}</p>
             </div>
           ))}
         </div>
@@ -300,21 +296,21 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
 
       {/* The coach's read — explains the period in words, and prints with it */}
       {d.days_logged > 0 && (
-        <div className="nafs-card p-4">
+        <div className="nafs-card flex flex-col p-4 md:p-5">
           <div className="mb-1 flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-gold/20 bg-gold/10">
-                <Sparkles size={15} className="text-gold" />
-              </div>
-              <div>
-                <h2 className="text-sm font-semibold leading-tight text-foreground">The coach&apos;s read</h2>
-                <p className="text-[10px] text-muted-foreground">
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="icon-tile icon-tile-gold">
+                <Sparkles size={18} aria-hidden />
+              </span>
+              <div className="min-w-0">
+                <h2 className="section-title">The coach&apos;s read</h2>
+                <p className="text-[11px] text-muted-foreground">
                   Written by {aiModelLabel(review?.model_used, deepModel)} · prints with the report
                 </p>
               </div>
             </div>
             {review && (
-              <span className="flex-shrink-0 text-[10px] text-muted-foreground">
+              <span className="flex-shrink-0 text-[11px] text-muted-foreground">
                 {prettyDate(review.generated_at.slice(0, 10))}
               </span>
             )}
@@ -322,41 +318,52 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
 
           {review ? (
             <>
-              <div className="mt-3 text-xs leading-relaxed text-foreground/90">
+              <div className="mt-3 break-words text-sm leading-relaxed text-foreground/90">
                 <RichText text={review.content_md} />
               </div>
-              <p className="mt-3 border-t border-white/10 pt-2 text-[10px] leading-relaxed text-muted-foreground">
+              <p className="mt-3 border-t border-white/10 pt-2 text-[11px] leading-relaxed text-muted-foreground">
                 One reading of the numbers. The cards below are the record — trust a figure
                 there over a figure here.
               </p>
             </>
           ) : (
-            <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
+            <p className="mt-3 text-sm leading-relaxed text-muted-foreground">
               Six short sections in plain words: how the {unit} went, what improved, where you
               need to improve, the pattern underneath, three things to do next {unit}, and one
               question. It is written once and saved, so the printout carries it.
             </p>
           )}
 
-          {reviewNote && <p className="mt-2 text-[11px] text-muted-foreground">{reviewNote}</p>}
-          {reviewError && <p className="mt-2 text-[11px] text-red-400">{reviewError}</p>}
+          {reviewNote && <div className="notice mt-3 text-xs">{reviewNote}</div>}
+          {reviewError && <div className="notice notice-error mt-3" role="alert">{reviewError}</div>}
 
-          <button onClick={writeReview} disabled={writing}
-            className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-2.5
-                       text-xs font-semibold text-white transition-all active:scale-[0.99] disabled:opacity-50">
+          {writing && !review && (
+            <div className="mt-3 space-y-2" aria-hidden>
+              <div className="skeleton h-3 w-full" />
+              <div className="skeleton h-3 w-11/12 opacity-70" />
+              <div className="skeleton h-3 w-2/3 opacity-70" />
+            </div>
+          )}
+
+          <button type="button" onClick={writeReview} disabled={writing} aria-busy={writing}
+            className="btn btn-teal btn-block mt-4 lg:mt-auto">
             {writing
-              ? <><Loader2 size={14} className="animate-spin" /> Reading your {unit}…</>
+              ? <><Loader2 size={16} className="animate-spin" aria-hidden /> Reading your {unit}…</>
               : review
-                ? <><RefreshCw size={14} /> Write it again</>
-                : <><Sparkles size={14} /> Write the read</>}
+                ? <><RefreshCw size={16} aria-hidden /> Write it again</>
+                : <><Sparkles size={16} aria-hidden /> Write the read</>}
           </button>
         </div>
       )}
+      </div>
+
+      {/* Detail cards flow into two columns from tablet up */}
+      <div className="md:columns-2 md:gap-5 [&>*:last-child]:mb-0">
 
       {/* Progress vs last period */}
       {d.comparison.length > 0 && (
         <Card title={`Progress vs last ${unit}`} note={d.previousLabel}>
-          <div className="mb-3 flex items-center gap-3 text-[10px] text-muted-foreground">
+          <div className="mb-3 flex items-center gap-3 text-[11px] text-muted-foreground">
             <span className="inline-flex items-center gap-1.5">
               <span className="h-2 w-2 rounded-full" style={{ background: PREV }} /> Last {unit}
             </span>
@@ -369,7 +376,7 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
           {pctRows.map((c) => (
             <div key={c.key} className="mb-3">
               <div className="mb-1 flex items-baseline justify-between gap-2">
-                <span className="truncate text-xs text-foreground">
+                <span className="min-w-0 truncate text-[13px] text-foreground">
                   {c.emoji} {c.label}
                 </span>
                 <span className="flex-shrink-0 text-[11px] tabular-nums">
@@ -378,13 +385,13 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
                 </span>
               </div>
               <Dumbbell row={c} />
-              <p className="mt-0.5 text-[10px] text-muted-foreground">{c.detail}</p>
+              <p className="mt-0.5 text-[11px] text-muted-foreground">{c.detail}</p>
             </div>
           ))}
 
           {countRows.map((c) => (
             <div key={c.key} className="mb-1 flex items-baseline justify-between gap-2 border-t border-white/10 pt-2">
-              <span className="truncate text-xs text-foreground">{c.emoji} {c.label}</span>
+              <span className="min-w-0 truncate text-[13px] text-foreground">{c.emoji} {c.label}</span>
               <span className="flex-shrink-0 text-[11px] tabular-nums">
                 <span className="font-semibold text-foreground">{c.current ?? 0}</span>
                 <span className="ml-2"><Delta value={c.delta} unit="pages" /></span>
@@ -392,7 +399,7 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
             </div>
           ))}
 
-          <p className="mt-2 border-t border-white/10 pt-2 text-[10px] leading-relaxed text-muted-foreground">
+          <p className="mt-2 border-t border-white/10 pt-2 text-[11px] leading-relaxed text-muted-foreground">
             Every area is measured against all {d.days_elapsed} elapsed days, so a day you
             did not log counts against it.
           </p>
@@ -407,17 +414,17 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
               <li key={f.key}
                 className={cn('rounded-xl border border-white/10 border-l-2 bg-white/[0.03] p-3', SEVERITY_EDGE[f.severity])}>
                 <div className="flex items-center gap-2">
-                  <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-white/10 text-[10px] font-bold text-foreground">
+                  <span className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-white/10 text-[11px] font-bold text-foreground">
                     {i + 1}
                   </span>
                   <span className="flex-1 truncate text-sm font-semibold text-foreground">
                     {f.emoji} {f.title}
                   </span>
-                  <span className={cn('flex-shrink-0 rounded-full px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide', SEVERITY_CHIP[f.severity])}>
+                  <span className={cn('flex-shrink-0 rounded-full px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide', SEVERITY_CHIP[f.severity])}>
                     {SEVERITY_ICON[f.severity]} {f.severityLabel}
                   </span>
                 </div>
-                <p className="mt-1.5 text-[10px] text-muted-foreground">
+                <p className="mt-1.5 text-[11px] text-muted-foreground">
                   {f.area} · <span className="font-semibold text-foreground/80">{f.stat}</span>
                   {f.delta != null && f.delta !== 0 && <> · <Delta value={f.delta} /></>}
                 </p>
@@ -449,11 +456,11 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
       {/* Daily score — one series, emphasis on the extremes */}
       {d.days.length > 0 && (
         <Card title="Daily score" note={`${d.strong_days} strong · ${d.weak_days} weak`}>
-          <div className="relative flex h-24 items-end gap-[3px] border-b border-white/15">
+          <div className="relative flex h-28 items-end gap-[3px] border-b border-white/15">
             {d.avg_score > 0 && (
               <div className="pointer-events-none absolute inset-x-0 border-t border-white/20"
                 style={{ bottom: `${clamp(d.avg_score)}%` }}>
-                <span className="absolute right-0 -top-3.5 bg-[#0B1A2B] px-1 text-[9px] text-muted-foreground">
+                <span className="absolute right-0 -top-3.5 rounded bg-background px-1 text-[10px] tabular-nums text-muted-foreground">
                   avg {d.avg_score}%
                 </span>
               </div>
@@ -472,7 +479,7 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
               )
             })}
           </div>
-          <div className="mt-1.5 flex justify-between text-[9px] text-muted-foreground">
+          <div className="mt-1.5 flex justify-between gap-2 text-[10px] tabular-nums text-muted-foreground">
             <span>{prettyDate(d.days[0].date)}</span>
             {d.best_day && d.worst_day && (
               <span style={{ color: ACCENT }}>
@@ -488,7 +495,7 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
       <Card title="What the numbers say">
         <ul className="space-y-2">
           {d.insights.map((line, i) => (
-            <li key={i} className="flex gap-2 text-xs leading-relaxed text-foreground/85">
+            <li key={i} className="flex gap-2 text-[13px] leading-relaxed text-foreground/85">
               <span className="text-gold">•</span><span>{line}</span>
             </li>
           ))}
@@ -505,14 +512,14 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
           ))}
           {d.extra_prayers.length > 0 && (
             <div className="mt-3 border-t border-white/10 pt-3">
-              <p className="mb-2 text-[10px] uppercase tracking-wider text-muted-foreground">Extra / nafl</p>
+              <p className="mb-2 text-[11px] uppercase tracking-wider text-muted-foreground">Extra / nafl</p>
               {d.extra_prayers.map((x) => (
                 <Meter key={x.name} label={x.name} right={`${x.done}/${x.days}`} pct={x.pct} />
               ))}
             </div>
           )}
           {d.quran_pages > 0 && (
-            <p className="mt-1 text-[10px] text-muted-foreground">
+            <p className="mt-1 text-[11px] text-muted-foreground">
               Quran {d.quran_pages} pages over {d.quran_days} days
               {d.quran_surahs.length > 0 && ` — ${d.quran_surahs.slice(0, 4).join(', ')}`}
             </p>
@@ -539,14 +546,14 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
           ))}
           {d.missed_tasks.length > 0 && (
             <div className="mt-2 border-t border-white/10 pt-2">
-              <p className="mb-1.5 text-[10px] text-muted-foreground">Unfinished ({d.missed_tasks.length})</p>
+              <p className="mb-1.5 text-[11px] text-muted-foreground">Unfinished ({d.missed_tasks.length})</p>
               {d.missed_tasks.slice(0, 6).map((t, i) => (
                 <p key={i} className="mb-1 truncate text-[11px] text-foreground/70">
                   • {t.title} <span className="text-muted-foreground">— {prettyDate(t.date)}</span>
                 </p>
               ))}
               {d.missed_tasks.length > 6 && (
-                <p className="text-[10px] text-muted-foreground">+{d.missed_tasks.length - 6} more in the printout</p>
+                <p className="text-[11px] text-muted-foreground">+{d.missed_tasks.length - 6} more in the printout</p>
               )}
             </div>
           )}
@@ -589,16 +596,16 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
               ['Weight', d.health.weight_end == null ? '—' : `${d.health.weight_end}kg`,
                 d.health.weight_change == null ? '' : `${d.health.weight_change > 0 ? '+' : ''}${d.health.weight_change} kg`],
             ].map(([label, value, sub]) => (
-              <div key={label} className="rounded-xl border border-white/10 bg-white/5 p-2.5 text-center">
-                <p className="text-base font-bold leading-tight text-foreground">{value}</p>
-                <p className="text-[9px] uppercase tracking-wider text-muted-foreground">{label}</p>
-                {sub && <p className="text-[9px] text-muted-foreground/70">{sub}</p>}
+              <div key={label} className="surface-inset min-w-0 p-2.5 text-center">
+                <p className="truncate text-base font-bold leading-tight tabular-nums text-foreground">{value}</p>
+                <p className="text-[10px] uppercase tracking-wider text-muted-foreground">{label}</p>
+                {sub && <p className="text-[10px] text-muted-foreground/70">{sub}</p>}
               </div>
             ))}
           </div>
           {d.health.metrics.length > 0 && (
             <div className="mt-3 border-t border-white/10 pt-3">
-              <p className="mb-2 text-[10px] uppercase tracking-wider text-muted-foreground">Your metrics</p>
+              <p className="mb-2 text-[11px] uppercase tracking-wider text-muted-foreground">Your metrics</p>
               {d.health.metrics.map((m) => (
                 <Meter key={m.id} label={`${m.emoji} ${m.name}`} right={`${m.done}/${m.days}`} pct={m.pct} />
               ))}
@@ -621,48 +628,50 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
         <Card title="Your reflections" note={`${d.reflections.length} entries`}>
           {d.reflections.slice(0, 5).map((r) => (
             <div key={r.date} className="mb-3 border-l-2 border-white/15 pl-3">
-              <p className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: NOW }}>
+              <p className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: NOW }}>
                 {prettyDate(r.date, { weekday: 'short', day: 'numeric', month: 'short' })}
               </p>
-              {r.text && <p className="mt-0.5 whitespace-pre-wrap text-xs leading-relaxed text-foreground/80">{r.text}</p>}
+              {r.text && <p className="mt-0.5 whitespace-pre-wrap break-words text-[13px] leading-relaxed text-foreground/80">{r.text}</p>}
               {r.verdict && <p className="mt-1 text-[11px] text-muted-foreground"><strong>NAFS:</strong> {r.verdict}</p>}
             </div>
           ))}
           {d.reflections.length > 5 && (
-            <p className="text-[10px] text-muted-foreground">+{d.reflections.length - 5} more in the printout</p>
+            <p className="text-[11px] text-muted-foreground">+{d.reflections.length - 5} more in the printout</p>
           )}
         </Card>
       )}
 
+      </div>
+
       {/* Empty state */}
       {d.days_logged === 0 && (
-        <div className="nafs-card p-8 text-center">
-          <p className="mb-3 text-4xl">📄</p>
-          <p className="font-semibold text-foreground">Nothing logged yet</p>
-          <p className="mt-2 text-sm text-muted-foreground">
-            Log prayers, habits or tasks and this {unit}&apos;s report will fill in.
-          </p>
-        </div>
+        <EmptyState
+          icon={<FileText size={24} />}
+          title="Nothing logged yet"
+          description={<>Log prayers, habits or tasks and this {unit}&apos;s report will fill in.</>}
+        />
       )}
 
-      <p className="text-center text-[10px] text-muted-foreground">
+      <p className="text-center text-xs leading-relaxed text-muted-foreground">
         The printout adds the full day-by-day log and every reflection
         {review ? ", and opens with the coach's read" : ''}.
       </p>
 
-      {/* Print bar */}
-      <div className="fixed inset-x-0 bottom-0 z-40 px-4"
-        style={{ paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 84px)' }}>
-        <div className="mx-auto flex max-w-md gap-2">
-          <button onClick={print} disabled={printing}
-            className="btn-gold flex flex-1 items-center justify-center gap-2 py-3 text-sm">
-            <Printer size={16} />
-            {printing ? 'Preparing…' : 'Print / Save as PDF'}
+      {/* Room for the fixed print bar so it never covers the last card */}
+      <div className="h-14" aria-hidden />
+
+      {/* Print bar — floats above the dock on phones, above the page edge on desktop */}
+      <div className="pointer-events-none fixed bottom-dock left-sidebar right-0 z-40 px-4 md:px-6">
+        <div className="pointer-events-auto mx-auto flex max-w-xl gap-2 rounded-2xl border border-white/10 bg-popover p-2 shadow-[0_10px_30px_rgba(0,0,0,0.45)]">
+          <button type="button" onClick={print} disabled={printing} aria-busy={printing}
+            className="btn btn-gold min-w-0 flex-1">
+            {printing ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <Printer size={16} aria-hidden />}
+            <span className="truncate">{printing ? 'Preparing…' : 'Print / Save as PDF'}</span>
           </button>
-          <button onClick={openPrintable} title="Open the printable page in a new tab"
+          <button type="button" onClick={openPrintable} title="Open the printable page in a new tab"
             aria-label="Open the printable page in a new tab"
-            className="flex items-center justify-center rounded-xl border border-white/15 bg-white/10 px-4 py-3 text-sm font-semibold text-foreground backdrop-blur transition-colors hover:bg-white/15">
-            <ExternalLink size={16} />
+            className="icon-btn icon-btn-solid">
+            <ExternalLink size={18} aria-hidden />
           </button>
         </div>
       </div>

@@ -209,7 +209,7 @@ async function buildAndSend(u: User, today: string, yest: string, supabase: any,
   const delta = yTotalWeight > 0 ? score - yScore : null
 
   // ----- AI verdict + tomorrow tip -----
-  const system = `You are Ascend — an honest, caring Muslim accountability coach.
+  const system = `You are NAFS — an honest, caring Muslim accountability coach.
 Write a 2–3 sentence verdict on today, citing real numbers. Then in a new line write
 a single concrete focus for tomorrow. Format:
 
@@ -274,7 +274,7 @@ Health metrics logged: ${healthDone}/${healthTotal}`
   // ----- WhatsApp copy (free via CallMeBot, env-configured) -----
   if (hasWhatsApp()) {
     const lines = [
-      `*Ascend — daily verdict* (${today})`,
+      `*NAFS — daily verdict* (${today})`,
       `Score: *${score}%*${delta !== null ? ` (${delta >= 0 ? '+' : ''}${delta} vs yesterday)` : ''}`,
       ...stats.map((s) => `${s.emoji} ${s.label}: ${s.earned}/${s.max}`),
       ``,

@@ -1,10 +1,16 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { Plus, ChevronDown, ChevronUp, Sparkles, Trash2, Target, Calendar, TrendingUp, Check, Compass, RefreshCw, AlertTriangle, Rocket, X } from 'lucide-react'
+import {
+  Plus, Minus, ChevronDown, Sparkles, Trash2, Target, Calendar, TrendingUp, Check, Compass,
+  RefreshCw, AlertTriangle, Rocket, X, Flame, ArrowRight, Loader2,
+} from 'lucide-react'
 import { cn } from '@/lib/utils'
+import PageHeader from '@/components/ui/PageHeader'
+import EmptyState from '@/components/ui/EmptyState'
+import Sheet from '@/components/ui/Sheet'
 import {
   type GoalType, GOAL_TYPES, GOAL_TYPE_BY_KEY, GOAL_CATEGORIES,
   defaultDeadlineFor, daysUntilDeadline, progressFromMilestones,
@@ -72,15 +78,33 @@ interface Props {
   today: string
 }
 
+/** Local, not-yet-confirmed changes. Dropped as soon as fresh server data lands. */
+interface Optimistic {
+  milestones: Record<string, { done: boolean; done_at: string | null }>
+  current: Record<string, number>
+  pct: Record<string, number>
+  hidden: string[]
+  starterDismissed: string[]
+}
+const NO_OPTIMISTIC: Optimistic = { milestones: {}, current: {}, pct: {}, hidden: [], starterDismissed: [] }
+
+function without<T>(rec: Record<string, T>, key: string): Record<string, T> {
+  const next = { ...rec }
+  delete next[key]
+  return next
+}
+
 const TYPE_TONE: Record<GoalType, { card: string; chip: string; bar: string }> = {
-  weekly:    { card: 'from-cyan-500/10 via-white/3 to-transparent border-cyan-400/20',     chip: 'bg-cyan-500/15 text-cyan-300 border-cyan-400/30',     bar: 'from-cyan-500 to-cyan-300' },
-  monthly:   { card: 'from-gold/10 via-white/3 to-transparent border-gold/25',              chip: 'bg-gold/15 text-gold border-gold/30',                  bar: 'from-gold to-yellow-300' },
-  quarterly: { card: 'from-pink-500/10 via-white/3 to-transparent border-pink-400/20',     chip: 'bg-pink-500/15 text-pink-300 border-pink-400/30',     bar: 'from-pink-500 to-pink-300' },
-  yearly:    { card: 'from-emerald-500/10 via-white/3 to-transparent border-emerald-400/20', chip: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30', bar: 'from-emerald-500 to-emerald-300' },
-  long_term: { card: 'from-violet-500/10 via-white/3 to-transparent border-violet-400/20',  chip: 'bg-violet-500/15 text-violet-300 border-violet-400/30',  bar: 'from-violet-500 to-violet-300' },
+  weekly:    { card: 'from-cyan-500/10 via-white/[0.03] to-transparent border-cyan-400/20',     chip: 'bg-cyan-500/15 text-cyan-300 border-cyan-400/30',     bar: 'from-cyan-500 to-cyan-300' },
+  monthly:   { card: 'from-gold/10 via-white/[0.03] to-transparent border-gold/25',              chip: 'bg-gold/15 text-gold border-gold/30',                  bar: 'from-gold to-yellow-300' },
+  quarterly: { card: 'from-pink-500/10 via-white/[0.03] to-transparent border-pink-400/20',     chip: 'bg-pink-500/15 text-pink-300 border-pink-400/30',     bar: 'from-pink-500 to-pink-300' },
+  yearly:    { card: 'from-emerald-500/10 via-white/[0.03] to-transparent border-emerald-400/20', chip: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30', bar: 'from-emerald-500 to-emerald-300' },
+  long_term: { card: 'from-violet-500/10 via-white/[0.03] to-transparent border-violet-400/20',  chip: 'bg-violet-500/15 text-violet-300 border-violet-400/30',  bar: 'from-violet-500 to-violet-300' },
 }
 
 type TabKey = 'all' | GoalType
+type StarterTask = AiStarterPack['suggested_tasks'][number]
+type StarterHabit = AiStarterPack['suggested_habits'][number]
 
 export default function GoalsClient({ userId, goals, habits, today }: Props) {
   const router = useRouter()
@@ -88,22 +112,10 @@ export default function GoalsClient({ userId, goals, habits, today }: Props) {
 
   const [tab, setTab] = useState<TabKey>('all')
 
-  // Create form
+  // Create sheet. The form keeps its own state so typing never re-renders the list.
   const [showCreate, setShowCreate] = useState(false)
-  const [title, setTitle] = useState('')
-  const [emoji, setEmoji] = useState('⭐')
-  const [description, setDescription] = useState('')
-  const [goalType, setGoalType] = useState<GoalType>('monthly')
-  const [category, setCategory] = useState<string | null>(null)
-  const [deadline, setDeadline] = useState(defaultDeadlineFor('monthly', today))
-  const [milestones, setMilestones] = useState([''])
-  const [linkedHabits, setLinkedHabits] = useState<string[]>([])
-  const [hasNumericTarget, setHasNumericTarget] = useState(false)
-  const [targetValue, setTargetValue] = useState('')
-  const [currentValue, setCurrentValue] = useState('')
-  const [unit, setUnit] = useState('')
-  const [creating, setCreating] = useState(false)
-
+  const closeCreate = useCallback(() => setShowCreate(false), [])
+  const openCreate = useCallback(() => setShowCreate(true), [])
 
   // Per-goal UI
   const [expandedGoal, setExpandedGoal] = useState<string | null>(null)
@@ -112,83 +124,116 @@ export default function GoalsClient({ userId, goals, habits, today }: Props) {
   const [generatingStarter, setGeneratingStarter] = useState<string | null>(null)
   const [addingItemKey, setAddingItemKey] = useState<string | null>(null)
   const [addedItemKeys, setAddedItemKeys] = useState<Set<string>>(new Set())
+  const [actionError, setActionError] = useState<{ goalId: string | null; message: string } | null>(null)
 
-  function selectType(t: GoalType) {
-    setGoalType(t)
-    setDeadline(defaultDeadlineFor(t, today))
-  }
+  // ---- optimistic layer ----
+  const [optimistic, setOptimistic] = useState<Optimistic>(NO_OPTIMISTIC)
+  const pendingWrites = useRef(0)
+  const writeChain = useRef<Promise<void>>(Promise.resolve())
+  useEffect(() => {
+    // Fresh server data arrived and nothing is in flight: it is the truth now.
+    if (pendingWrites.current === 0) setOptimistic(NO_OPTIMISTIC)
+  }, [goals])
 
-  // ---- create / update ----
-  async function createGoal() {
-    if (!title.trim()) return
-    setCreating(true)
-
-    const { data: goal } = await supabase.from('goals').insert({
-      user_id: userId,
-      title: title.trim(),
-      emoji,
-      description: description.trim() || null,
-      goal_type: goalType,
-      category,
-      start_date: today,
-      deadline: deadline || null,
-      progress_pct: 0,
-      linked_habit_ids: linkedHabits,
-      target_value: hasNumericTarget && targetValue ? Number(targetValue) : null,
-      current_value: hasNumericTarget && currentValue ? Number(currentValue) : null,
-      unit: hasNumericTarget && unit.trim() ? unit.trim() : null,
-    }).select().single()
-
-    if (goal) {
-      // Milestones
-      const valid = milestones.filter((m) => m.trim())
-      if (valid.length > 0) {
-        await supabase.from('goal_milestones').insert(
-          valid.map((m) => ({ goal_id: goal.id, title: m.trim(), done: false }))
-        )
-      }
-
-      // Auto-expand the new goal and pre-fetch the starter pack
-      // so user immediately sees suggestions with + Add buttons
-      setExpandedGoal(goal.id)
-      fetch('/api/ai/goal-starter', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ goalId: goal.id }),
-      }).then(() => router.refresh()).catch(() => {})
+  /**
+   * Queue a write. Writes run strictly in order (so rapid taps cannot land
+   * out of order) and the page refreshes once the queue is empty.
+   */
+  async function track(fn: () => Promise<void>) {
+    pendingWrites.current += 1
+    const run = writeChain.current.then(fn)
+    writeChain.current = run.catch(() => {})
+    try {
+      await run
+    } finally {
+      pendingWrites.current -= 1
+      if (pendingWrites.current === 0) router.refresh()
     }
-
-    // Reset form
-    setCreating(false); setShowCreate(false)
-    setTitle(''); setEmoji('⭐'); setDescription(''); setCategory(null)
-    setMilestones(['']); setLinkedHabits([])
-    setGoalType('monthly'); setDeadline(defaultDeadlineFor('monthly', today))
-    setHasNumericTarget(false); setTargetValue(''); setCurrentValue(''); setUnit('')
-    router.refresh()
   }
 
-  async function toggleMilestone(milestoneId: string, currentlyDone: boolean, goal: Goal) {
+  const visibleGoals = useMemo(() => {
+    const { milestones, current, pct, hidden, starterDismissed } = optimistic
+    return goals
+      .filter((g) => !hidden.includes(g.id))
+      .map((g) => {
+        const touchedMilestone = g.goal_milestones.some((m) => m.id in milestones)
+        const dismissed = starterDismissed.includes(g.id)
+        if (!touchedMilestone && !(g.id in current) && !(g.id in pct) && !dismissed) return g
+        return {
+          ...g,
+          goal_milestones: touchedMilestone
+            ? g.goal_milestones.map((m) => (m.id in milestones ? { ...m, ...milestones[m.id] } : m))
+            : g.goal_milestones,
+          current_value: g.id in current ? current[g.id] : g.current_value,
+          progress_pct: g.id in pct ? pct[g.id] : g.progress_pct,
+          ai_starter_pack: dismissed ? null : g.ai_starter_pack,
+        }
+      })
+  }, [goals, optimistic])
+
+  // ---- update ----
+  function toggleMilestone(milestoneId: string, currentlyDone: boolean, goal: Goal) {
     const newDone = !currentlyDone
-    await supabase.from('goal_milestones').update({
-      done: newDone,
-      done_at: newDone ? new Date().toISOString() : null,
-    }).eq('id', milestoneId)
+    const doneAt = newDone ? new Date().toISOString() : null
 
     // Recompute progress
     const updated = goal.goal_milestones.map((m) =>
       m.id === milestoneId ? { ...m, done: newDone } : m
     )
     const pct = progressFromMilestones(updated)
-    await supabase.from('goals').update({ progress_pct: pct }).eq('id', goal.id)
-    router.refresh()
+
+    setActionError(null)
+    setOptimistic((o) => ({
+      ...o,
+      milestones: { ...o.milestones, [milestoneId]: { done: newDone, done_at: doneAt } },
+      pct: { ...o.pct, [goal.id]: pct },
+    }))
+
+    return track(async () => {
+      try {
+        const { error: e1 } = await supabase.from('goal_milestones').update({
+          done: newDone,
+          done_at: doneAt,
+        }).eq('id', milestoneId)
+        if (e1) throw e1
+        const { error: e2 } = await supabase.from('goals').update({ progress_pct: pct }).eq('id', goal.id)
+        if (e2) throw e2
+      } catch {
+        setOptimistic((o) => ({
+          ...o,
+          milestones: without(o.milestones, milestoneId),
+          pct: without(o.pct, goal.id),
+        }))
+        setActionError({ goalId: goal.id, message: 'Could not save that milestone. Check your connection and try again.' })
+      }
+    })
   }
 
-  async function updateNumericProgress(goalId: string, current: number, target: number | null) {
+  function updateNumericProgress(goalId: string, current: number, target: number | null) {
     const pct = target ? Math.min(100, Math.round((current / target) * 100)) : null
     const update: any = { current_value: current }
     if (pct !== null) update.progress_pct = pct
-    await supabase.from('goals').update(update).eq('id', goalId)
-    router.refresh()
+
+    setActionError(null)
+    setOptimistic((o) => ({
+      ...o,
+      current: { ...o.current, [goalId]: current },
+      pct: pct !== null ? { ...o.pct, [goalId]: pct } : o.pct,
+    }))
+
+    return track(async () => {
+      try {
+        const { error } = await supabase.from('goals').update(update).eq('id', goalId)
+        if (error) throw error
+      } catch {
+        setOptimistic((o) => ({
+          ...o,
+          current: without(o.current, goalId),
+          pct: without(o.pct, goalId),
+        }))
+        setActionError({ goalId, message: 'Could not save your progress. Check your connection and try again.' })
+      }
+    })
   }
 
   async function generateAIPlan(goal: Goal) {
@@ -215,6 +260,7 @@ export default function GoalsClient({ userId, goals, habits, today }: Props) {
 
   async function checkAlignment(goal: Goal) {
     setAnalyzingAlignment(goal.id)
+    setActionError(null)
     try {
       const res = await fetch('/api/ai/goal-alignment', {
         method: 'POST',
@@ -223,18 +269,19 @@ export default function GoalsClient({ userId, goals, habits, today }: Props) {
       })
       if (!res.ok) {
         const b = await res.json().catch(() => ({}))
-        alert(b?.error || 'Alignment check failed')
+        setActionError({ goalId: goal.id, message: b?.error || 'Alignment check failed' })
       } else {
         router.refresh()
       }
     } catch (e: any) {
-      alert(e?.message || 'Network error')
+      setActionError({ goalId: goal.id, message: e?.message || 'Network error' })
     }
     setAnalyzingAlignment(null)
   }
 
   async function generateStarterPack(goal: Goal) {
     setGeneratingStarter(goal.id)
+    setActionError(null)
     try {
       const res = await fetch('/api/ai/goal-starter', {
         method: 'POST',
@@ -243,335 +290,213 @@ export default function GoalsClient({ userId, goals, habits, today }: Props) {
       })
       if (!res.ok) {
         const b = await res.json().catch(() => ({}))
-        alert(b?.error || 'Starter pack failed')
+        setActionError({ goalId: goal.id, message: b?.error || 'Starter pack failed' })
       } else {
         router.refresh()
       }
     } catch (e: any) {
-      alert(e?.message || 'Network error')
+      setActionError({ goalId: goal.id, message: e?.message || 'Network error' })
     }
     setGeneratingStarter(null)
   }
 
-  async function dismissStarterPack(goal: Goal) {
-    await supabase.from('goals').update({ ai_starter_pack: null }).eq('id', goal.id)
-    router.refresh()
+  function dismissStarterPack(goal: Goal) {
+    setOptimistic((o) => ({ ...o, starterDismissed: [...o.starterDismissed, goal.id] }))
+    return track(async () => {
+      await supabase.from('goals').update({ ai_starter_pack: null }).eq('id', goal.id)
+    })
   }
 
-  async function addStarterTask(t: { title: string; priority: 'low' | 'medium' | 'high' }, key: string) {
+  async function addStarterTask(t: StarterTask, key: string) {
     setAddingItemKey(key)
-    const res = await fetch('/api/tasks', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: t.title, priority: t.priority, type: 'daily' }),
-    })
+    try {
+      const res = await fetch('/api/tasks', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title: t.title, priority: t.priority, type: 'daily' }),
+      })
+      if (res.ok) setAddedItemKeys((s) => new Set(s).add(key))
+    } catch {}
     setAddingItemKey(null)
-    if (res.ok) setAddedItemKeys((s) => new Set(s).add(key))
   }
 
-  async function addStarterHabit(
-    h: AiStarterPack['suggested_habits'][number],
-    goal: Goal,
-    key: string,
-  ) {
+  async function addStarterHabit(h: StarterHabit, goal: Goal, key: string) {
     setAddingItemKey(key)
-    const res = await fetch('/api/habits', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        userId,
-        name: h.name,
-        emoji: h.emoji || '⭐',
-        type: h.type,
-        target_value: h.target_value ?? 1,
-        unit: h.unit ?? '',
-        time_target_mins: h.time_target_mins ?? 0,
-        category: goal.category || 'custom',
-        score_weight: 2,
-        schedule_kind: 'daily',
-      }),
-    })
+    try {
+      const res = await fetch('/api/habits', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId,
+          name: h.name,
+          emoji: h.emoji || '⭐',
+          type: h.type,
+          target_value: h.target_value ?? 1,
+          unit: h.unit ?? '',
+          time_target_mins: h.time_target_mins ?? 0,
+          category: goal.category || 'custom',
+          score_weight: 2,
+          schedule_kind: 'daily',
+        }),
+      })
 
-    // Link the new habit to this goal so AI alignment sees the connection
-    if (res.ok) {
-      const body = await res.json().catch(() => ({}))
-      const newHabitId: string | undefined = body?.habit?.id
-      if (newHabitId) {
-        const linked = Array.from(new Set([...(goal.linked_habit_ids ?? []), newHabitId]))
-        await supabase.from('goals').update({ linked_habit_ids: linked }).eq('id', goal.id)
+      // Link the new habit to this goal so AI alignment sees the connection
+      if (res.ok) {
+        const body = await res.json().catch(() => ({}))
+        const newHabitId: string | undefined = body?.habit?.id
+        if (newHabitId) {
+          const linked = Array.from(new Set([...(goal.linked_habit_ids ?? []), newHabitId]))
+          await supabase.from('goals').update({ linked_habit_ids: linked }).eq('id', goal.id)
+        }
+        setAddedItemKeys((s) => new Set(s).add(key))
+        router.refresh()
       }
-      setAddedItemKeys((s) => new Set(s).add(key))
-      router.refresh()
-    }
+    } catch {}
     setAddingItemKey(null)
   }
 
   async function deleteGoal(id: string) {
     if (!confirm('Delete this goal? Milestones will be removed too.')) return
-    await fetch(`/api/goals/${id}`, { method: 'DELETE' })
-    router.refresh()
+    setActionError(null)
+    setOptimistic((o) => ({ ...o, hidden: [...o.hidden, id] }))
+    await track(async () => {
+      try {
+        const res = await fetch(`/api/goals/${id}`, { method: 'DELETE' })
+        if (!res.ok) throw new Error()
+      } catch {
+        setOptimistic((o) => ({ ...o, hidden: o.hidden.filter((x) => x !== id) }))
+        setActionError({ goalId: null, message: 'Could not delete that goal — try again' })
+      }
+    })
   }
 
   // ---- Filter + counts ----
   const filtered = useMemo(() => (
-    tab === 'all' ? goals : goals.filter((g) => g.goal_type === tab)
-  ), [goals, tab])
+    tab === 'all' ? visibleGoals : visibleGoals.filter((g) => g.goal_type === tab)
+  ), [visibleGoals, tab])
 
   const tabCounts: Record<TabKey, number> = useMemo(() => {
-    const c: any = { all: goals.length }
-    GOAL_TYPES.forEach((t) => { c[t.key] = goals.filter((g) => g.goal_type === t.key).length })
+    const c: any = { all: visibleGoals.length }
+    GOAL_TYPES.forEach((t) => { c[t.key] = visibleGoals.filter((g) => g.goal_type === t.key).length })
     return c
-  }, [goals])
+  }, [visibleGoals])
 
   const avgPct = filtered.length > 0
     ? Math.round(filtered.reduce((s, g) => s + (g.progress_pct ?? 0), 0) / filtered.length)
     : 0
 
+  const tabMeta = tab === 'all' ? null : GOAL_TYPE_BY_KEY[tab]
+
   return (
-    <div className="mx-auto max-w-md px-4 space-y-4 pb-8">
-      {/* Header */}
-      <div className="pt-3">
-        <p className="text-xs text-muted-foreground">
-          {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
-        </p>
-        <div className="flex items-baseline justify-between mt-0.5">
-          <h1 className="text-2xl font-bold text-foreground">Goals</h1>
-          <button onClick={() => setShowCreate(!showCreate)}
-            className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-sm font-semibold
-                       text-foreground hover:bg-white/10 hover:border-gold/40 transition-all active:scale-95">
-            <Plus size={14} className="text-gold" /> New
+    <div className="page-shell page-stack">
+      <PageHeader
+        title="Goals"
+        subtitle={`${visibleGoals.length} goal${visibleGoals.length !== 1 ? 's' : ''} · ${avgPct}% average`}
+        actions={
+          <button type="button" onClick={openCreate} className="btn btn-secondary">
+            <Plus size={16} className="text-gold" aria-hidden /> New
           </button>
-        </div>
-        <p className="text-sm text-muted-foreground mt-0.5">
-          {goals.length} goal{goals.length !== 1 ? 's' : ''} · {avgPct}% average
-        </p>
-      </div>
+        }
+      />
+
+      {actionError && actionError.goalId === null && (
+        <ErrorNotice message={actionError.message} onDismiss={() => setActionError(null)} />
+      )}
 
       {/* Aggregate progress card */}
-      <div className="nafs-card p-4">
-        <div className="flex items-center justify-between mb-2">
-          <p className="text-sm font-semibold text-foreground">
-            {tab === 'all' ? "Overall progress" : `${GOAL_TYPE_BY_KEY[tab as GoalType].label} progress`}
-          </p>
-          <span className={cn('text-xl font-bold tabular-nums',
+      <div className="nafs-card p-4 anim-up">
+        <div className="mb-2.5 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="truncate text-sm font-semibold text-foreground">
+              {tabMeta ? `${tabMeta.label} progress` : 'Overall progress'}
+            </p>
+            <p className="truncate text-xs text-muted-foreground" suppressHydrationWarning>
+              {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
+            </p>
+          </div>
+          <span className={cn('flex-shrink-0 text-2xl font-bold tabular-nums',
             avgPct >= 75 ? 'text-emerald-400' : avgPct >= 40 ? 'text-gold' : 'text-muted-foreground'
           )}>{avgPct}%</span>
         </div>
-        <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
-          <div className="h-full rounded-full bg-gradient-to-r from-primary via-teal-light to-gold transition-all"
+        <div className="progress-track">
+          <div className="h-full rounded-full bg-gradient-to-r from-primary via-teal-light to-gold transition-[width] duration-300"
             style={{ width: `${avgPct}%` }} />
         </div>
       </div>
 
       {/* Type tabs */}
-      <div className="-mx-4 px-4 overflow-x-auto scrollbar-hide">
-        <div className="flex gap-1.5 min-w-max">
-          <TabBtn label={`All`}      count={tabCounts.all} active={tab === 'all'} onClick={() => setTab('all')} />
-          {GOAL_TYPES.map((t) => (
-            <TabBtn key={t.key} label={t.label} emoji={t.emoji}
-              count={tabCounts[t.key]} active={tab === t.key} onClick={() => setTab(t.key)} />
-          ))}
-        </div>
+      <div className="scroll-x -mx-4 px-4 md:mx-0 md:flex-wrap md:px-0" role="group" aria-label="Filter by goal type">
+        <TabBtn label="All" count={tabCounts.all} active={tab === 'all'} onClick={() => setTab('all')} />
+        {GOAL_TYPES.map((t) => (
+          <TabBtn key={t.key} label={t.label} emoji={t.emoji}
+            count={tabCounts[t.key]} active={tab === t.key} onClick={() => setTab(t.key)} />
+        ))}
       </div>
 
-      {/* Create form */}
+      {/* Create sheet */}
       {showCreate && (
-        <div className="nafs-card p-5 space-y-4 animate-slide-up">
-          <p className="font-semibold text-foreground">New goal</p>
-
-          {/* Emoji + title */}
-          <div className="flex gap-3">
-            <input value={emoji} onChange={(e) => setEmoji(e.target.value)}
-              className="log-input w-14 text-center text-2xl" maxLength={2} />
-            <input value={title} onChange={(e) => setTitle(e.target.value)}
-              placeholder="e.g. Memorize Surah Yaseen, Launch side project"
-              className="log-input flex-1" />
-          </div>
-
-          {/* Type selector */}
-          <div>
-            <label className="section-header mb-2 block">Goal type</label>
-            <div className="grid grid-cols-5 gap-1.5">
-              {GOAL_TYPES.map((t) => (
-                <button key={t.key} onClick={() => selectType(t.key)}
-                  className={cn('rounded-lg border py-2 text-[10px] font-semibold transition-all flex flex-col items-center gap-0.5',
-                    goalType === t.key
-                      ? 'border-gold/50 bg-gold/10 text-gold'
-                      : 'border-white/10 bg-white/5 text-muted-foreground hover:border-white/20'
-                  )}>
-                  <span className="text-base">{t.emoji}</span>
-                  <span>{t.shortLabel}</span>
-                </button>
-              ))}
-            </div>
-            <p className="text-[10px] text-muted-foreground mt-1.5">
-              {GOAL_TYPE_BY_KEY[goalType].label} · default {GOAL_TYPE_BY_KEY[goalType].defaultDays} days
-            </p>
-          </div>
-
-          {/* Category */}
-          <div>
-            <label className="section-header mb-2 block">Category (optional)</label>
-            <div className="flex flex-wrap gap-1.5">
-              {GOAL_CATEGORIES.map((c) => (
-                <button key={c.key} onClick={() => setCategory(category === c.key ? null : c.key)}
-                  className={cn('rounded-full border px-3 py-1.5 text-xs font-medium transition-all flex items-center gap-1',
-                    category === c.key
-                      ? 'border-primary bg-primary/20 text-primary'
-                      : 'border-white/10 bg-white/5 text-muted-foreground hover:border-white/20'
-                  )}>
-                  <span>{c.emoji}</span>{c.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Description */}
-          <textarea value={description} onChange={(e) => setDescription(e.target.value)}
-            placeholder="What does success look like?" rows={2}
-            className="log-input resize-none text-sm" />
-
-          {/* Deadline */}
-          <div>
-            <label className="section-header mb-1 block flex items-center gap-1.5">
-              <Calendar size={11} /> Deadline
-            </label>
-            <input type="date" value={deadline} onChange={(e) => setDeadline(e.target.value)}
-              className="log-input" min={today} />
-          </div>
-
-          {/* Numeric target toggle */}
-          <button type="button" onClick={() => setHasNumericTarget(!hasNumericTarget)}
-            className={cn('w-full rounded-xl border p-3 text-left flex items-center gap-3 transition-all',
-              hasNumericTarget ? 'border-gold/40 bg-gold/10 text-gold' : 'border-white/10 bg-white/5 text-muted-foreground'
-            )}>
-            <TrendingUp size={16} />
-            <div className="flex-1">
-              <p className="font-semibold text-sm">Track a number</p>
-              <p className="text-[10px] opacity-70">e.g. Save $5,000 · Read 12 books · Lose 5kg</p>
-            </div>
-            <div className={cn('h-5 w-9 rounded-full transition-all relative',
-              hasNumericTarget ? 'bg-gold' : 'bg-white/15'
-            )}>
-              <div className={cn('h-5 w-5 rounded-full bg-white transition-transform',
-                hasNumericTarget && 'translate-x-4'
-              )} />
-            </div>
-          </button>
-
-          {hasNumericTarget && (
-            <div className="grid grid-cols-3 gap-2">
-              <div>
-                <label className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1 block">Now</label>
-                <input type="number" value={currentValue} onChange={(e) => setCurrentValue(e.target.value)}
-                  placeholder="0" className="log-input text-sm" />
-              </div>
-              <div>
-                <label className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1 block">Target</label>
-                <input type="number" value={targetValue} onChange={(e) => setTargetValue(e.target.value)}
-                  placeholder="100" className="log-input text-sm" />
-              </div>
-              <div>
-                <label className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1 block">Unit</label>
-                <input value={unit} onChange={(e) => setUnit(e.target.value)}
-                  placeholder="$, books…" className="log-input text-sm" />
-              </div>
-            </div>
-          )}
-
-          {/* Milestones */}
-          <div>
-            <label className="section-header mb-2 block">Milestones</label>
-            {milestones.map((m, i) => (
-              <div key={i} className="flex gap-2 mb-2">
-                <input type="text" value={m}
-                  onChange={(e) => { const u = [...milestones]; u[i] = e.target.value; setMilestones(u) }}
-                  placeholder={`Step ${i + 1}`}
-                  className="log-input flex-1 text-sm" />
-                {milestones.length > 1 && (
-                  <button type="button" onClick={() => setMilestones(milestones.filter((_, j) => j !== i))}
-                    className="text-red-400 text-lg px-2">✕</button>
-                )}
-              </div>
-            ))}
-            <button type="button" onClick={() => setMilestones([...milestones, ''])}
-              className="text-xs text-gold hover:text-gold-light transition-colors">
-              + Add milestone
-            </button>
-          </div>
-
-          {/* AI suggestions appear AFTER the goal is created — auto-generated below */}
-
-          {/* Link habits */}
-          {habits.length > 0 && (
-            <div>
-              <label className="section-header mb-2 block">Link to habits</label>
-              <div className="flex flex-wrap gap-2">
-                {habits.map((h) => (
-                  <button type="button" key={h.id}
-                    onClick={() => setLinkedHabits((prev) =>
-                      prev.includes(h.id) ? prev.filter((id) => id !== h.id) : [...prev, h.id]
-                    )}
-                    className={cn('rounded-full border px-3 py-1.5 text-xs font-medium transition-all',
-                      linkedHabits.includes(h.id)
-                        ? 'border-primary bg-primary/20 text-primary'
-                        : 'border-white/10 bg-white/5 text-muted-foreground hover:border-white/20'
-                    )}>
-                    {h.emoji} {h.name}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-
-          <div className="flex gap-2">
-            <button onClick={() => setShowCreate(false)}
-              className="flex-1 rounded-xl border border-white/10 py-3 text-sm text-muted-foreground hover:bg-white/5">
-              Cancel
-            </button>
-            <button onClick={createGoal} disabled={!title.trim() || creating}
-              className="flex-[2] rounded-xl bg-primary py-3 text-sm font-semibold text-white
-                         hover:bg-teal-light transition-all disabled:opacity-40 active:scale-95">
-              {creating ? 'Creating…' : 'Create goal'}
-            </button>
-          </div>
-        </div>
+        <GoalFormSheet
+          userId={userId}
+          habits={habits}
+          today={today}
+          onClose={closeCreate}
+          onCreated={setExpandedGoal}
+        />
       )}
 
       {/* Empty state */}
-      {filtered.length === 0 && !showCreate && (
-        <div className="text-center py-14">
-          <p className="text-5xl">{tab === 'all' ? '🎯' : GOAL_TYPE_BY_KEY[tab as GoalType].emoji}</p>
-          <p className="mt-3 font-semibold text-foreground">
-            {tab === 'all' ? 'No goals yet' : `No ${GOAL_TYPE_BY_KEY[tab as GoalType].label.toLowerCase()} goals yet`}
-          </p>
-          <p className="mt-1 text-sm text-muted-foreground">Tap New to add one.</p>
-        </div>
+      {filtered.length === 0 && (
+        <EmptyState
+          icon={<Target size={24} />}
+          title={tabMeta ? `No ${tabMeta.label.toLowerCase()} goals yet` : 'No goals yet'}
+          description="Tap New to add one."
+          action={
+            <button type="button" onClick={openCreate} className="btn btn-gold">
+              <Plus size={16} aria-hidden /> New goal
+            </button>
+          }
+        />
       )}
 
       {/* Goals list */}
-      <div className="space-y-3 pb-4">
-        {filtered.map((goal) => (
-          <GoalCard key={goal.id} goal={goal} habits={habits} today={today}
-            expanded={expandedGoal === goal.id}
-            generatingPlan={generatingPlan === goal.id}
-            analyzingAlignment={analyzingAlignment === goal.id}
-            generatingStarter={generatingStarter === goal.id}
-            addingItemKey={addingItemKey}
-            addedItemKeys={addedItemKeys}
-            onToggleExpand={() => setExpandedGoal(expandedGoal === goal.id ? null : goal.id)}
-            onToggleMilestone={(mId, done) => toggleMilestone(mId, done, goal)}
-            onUpdateNumeric={(v) => updateNumericProgress(goal.id, v, goal.target_value)}
-            onGeneratePlan={() => generateAIPlan(goal)}
-            onCheckAlignment={() => checkAlignment(goal)}
-            onGenerateStarter={() => generateStarterPack(goal)}
-            onDismissStarter={() => dismissStarterPack(goal)}
-            onAddStarterTask={(t, key) => addStarterTask(t, key)}
-            onAddStarterHabit={(h, key) => addStarterHabit(h, goal, key)}
-            onDelete={() => deleteGoal(goal.id)}
-          />
-        ))}
-      </div>
+      {filtered.length > 0 && (
+        <div className="page-grid-2 items-start">
+          {filtered.map((goal) => (
+            <GoalCard key={goal.id} goal={goal} habits={habits} today={today}
+              expanded={expandedGoal === goal.id}
+              generatingPlan={generatingPlan === goal.id}
+              analyzingAlignment={analyzingAlignment === goal.id}
+              generatingStarter={generatingStarter === goal.id}
+              addingItemKey={addingItemKey}
+              addedItemKeys={addedItemKeys}
+              error={actionError?.goalId === goal.id ? actionError.message : null}
+              onDismissError={() => setActionError(null)}
+              onToggleExpand={() => setExpandedGoal(expandedGoal === goal.id ? null : goal.id)}
+              onToggleMilestone={(mId, done) => toggleMilestone(mId, done, goal)}
+              onUpdateNumeric={(v) => updateNumericProgress(goal.id, v, goal.target_value)}
+              onGeneratePlan={() => generateAIPlan(goal)}
+              onCheckAlignment={() => checkAlignment(goal)}
+              onGenerateStarter={() => generateStarterPack(goal)}
+              onDismissStarter={() => dismissStarterPack(goal)}
+              onAddStarterTask={(t, key) => addStarterTask(t, key)}
+              onAddStarterHabit={(h, key) => addStarterHabit(h, goal, key)}
+              onDelete={() => deleteGoal(goal.id)}
+            />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function ErrorNotice({ message, onDismiss }: { message: string; onDismiss: () => void }) {
+  return (
+    <div className="notice notice-error items-center" role="alert">
+      <AlertTriangle size={16} className="flex-shrink-0" aria-hidden />
+      <p className="min-w-0 flex-1">{message}</p>
+      <button type="button" onClick={onDismiss} aria-label="Dismiss" className="icon-btn -my-2 -mr-2">
+        <X size={16} aria-hidden />
+      </button>
     </div>
   )
 }
@@ -583,16 +508,281 @@ function TabBtn({ label, emoji, count, active, onClick }: {
   label: string; emoji?: string; count: number; active: boolean; onClick: () => void
 }) {
   return (
-    <button onClick={onClick}
-      className={cn('rounded-xl border px-3.5 py-2 text-sm font-semibold transition-all whitespace-nowrap flex items-center gap-1.5',
-        active ? 'border-gold/50 bg-gold/10 text-gold' : 'border-white/10 bg-white/5 text-muted-foreground hover:border-white/20'
-      )}>
-      {emoji && <span>{emoji}</span>}
+    <button type="button" onClick={onClick} aria-pressed={active} className="chip min-h-[44px] font-semibold">
+      {emoji && <span aria-hidden>{emoji}</span>}
       {label}
-      <span className={cn('rounded-full text-[10px] tabular-nums px-1.5 py-0',
+      <span className={cn('rounded-full px-1.5 text-[11px] tabular-nums leading-4',
         active ? 'bg-gold/20' : 'bg-white/10'
       )}>{count}</span>
     </button>
+  )
+}
+
+// ============================================================
+// Create sheet
+// ============================================================
+function GoalFormSheet({ userId, habits, today, onClose, onCreated }: {
+  userId: string
+  habits: Habit[]
+  today: string
+  onClose: () => void
+  onCreated: (goalId: string) => void
+}) {
+  const router = useRouter()
+  const supabase = createClient()
+
+  const [title, setTitle] = useState('')
+  const [emoji, setEmoji] = useState('⭐')
+  const [description, setDescription] = useState('')
+  const [goalType, setGoalType] = useState<GoalType>('monthly')
+  const [category, setCategory] = useState<string | null>(null)
+  const [deadline, setDeadline] = useState(() => defaultDeadlineFor('monthly', today))
+  const [milestones, setMilestones] = useState([''])
+  const [linkedHabits, setLinkedHabits] = useState<string[]>([])
+  const [hasNumericTarget, setHasNumericTarget] = useState(false)
+  const [targetValue, setTargetValue] = useState('')
+  const [currentValue, setCurrentValue] = useState('')
+  const [unit, setUnit] = useState('')
+  const [creating, setCreating] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  function selectType(t: GoalType) {
+    setGoalType(t)
+    setDeadline(defaultDeadlineFor(t, today))
+  }
+
+  async function createGoal() {
+    if (!title.trim()) return
+    setCreating(true); setError(null)
+
+    const { data: goal, error: insertError } = await supabase.from('goals').insert({
+      user_id: userId,
+      title: title.trim(),
+      emoji,
+      description: description.trim() || null,
+      goal_type: goalType,
+      category,
+      start_date: today,
+      deadline: deadline || null,
+      progress_pct: 0,
+      linked_habit_ids: linkedHabits,
+      target_value: hasNumericTarget && targetValue ? Number(targetValue) : null,
+      current_value: hasNumericTarget && currentValue ? Number(currentValue) : null,
+      unit: hasNumericTarget && unit.trim() ? unit.trim() : null,
+    }).select().single()
+
+    if (!goal) {
+      // Keep the form so nothing typed is lost.
+      setCreating(false)
+      setError(insertError?.message || 'Could not create the goal. Try again.')
+      return
+    }
+
+    // Milestones
+    const valid = milestones.filter((m) => m.trim())
+    if (valid.length > 0) {
+      await supabase.from('goal_milestones').insert(
+        valid.map((m) => ({ goal_id: goal.id, title: m.trim(), done: false }))
+      )
+    }
+
+    // Auto-expand the new goal and pre-fetch the starter pack
+    // so user immediately sees suggestions with + Add buttons
+    onCreated(goal.id)
+    fetch('/api/ai/goal-starter', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ goalId: goal.id }),
+    }).then(() => router.refresh()).catch(() => {})
+
+    setCreating(false)
+    onClose()
+    router.refresh()
+  }
+
+  const typeMeta = GOAL_TYPE_BY_KEY[goalType]
+
+  return (
+    <Sheet
+      open
+      onClose={onClose}
+      title="New goal"
+      footer={
+        <div className="flex gap-2">
+          <button type="button" onClick={onClose} className="btn btn-secondary flex-1">Cancel</button>
+          <button type="button" onClick={createGoal} disabled={!title.trim() || creating}
+            className="btn btn-gold flex-[2]">
+            {creating && <Loader2 size={16} className="animate-spin" aria-hidden />}
+            {creating ? 'Creating…' : 'Create goal'}
+          </button>
+        </div>
+      }
+    >
+      <div className="space-y-5">
+        {/* Emoji + title */}
+        <div>
+          <label htmlFor="goal-title" className="field-label">Goal</label>
+          <div className="flex gap-2">
+            <input value={emoji} onChange={(e) => setEmoji(e.target.value)} aria-label="Emoji"
+              className="log-input w-14 flex-shrink-0 px-0 text-center text-2xl" maxLength={2} />
+            <input id="goal-title" value={title} onChange={(e) => setTitle(e.target.value)}
+              placeholder="e.g. Memorize Surah Yaseen, Launch side project"
+              enterKeyHint="next"
+              className="log-input min-w-0 flex-1" />
+          </div>
+        </div>
+
+        {/* Type selector */}
+        <div>
+          <p className="field-label" id="goal-type-label">Goal type</p>
+          <div className="grid grid-cols-5 gap-1.5" role="group" aria-labelledby="goal-type-label">
+            {GOAL_TYPES.map((t) => (
+              <button type="button" key={t.key} onClick={() => selectType(t.key)}
+                aria-pressed={goalType === t.key} aria-label={t.label}
+                className={cn('pressable flex min-h-[56px] min-w-0 flex-col items-center justify-center gap-0.5 rounded-xl border text-xs font-semibold transition-colors',
+                  goalType === t.key
+                    ? 'border-gold/50 bg-gold/10 text-gold'
+                    : 'border-white/10 bg-white/5 text-muted-foreground'
+                )}>
+                <span className="text-base" aria-hidden>{t.emoji}</span>
+                <span>{t.shortLabel}</span>
+              </button>
+            ))}
+          </div>
+          <p className="field-hint tabular-nums">
+            {typeMeta.label} · default {typeMeta.defaultDays} days
+          </p>
+        </div>
+
+        {/* Category */}
+        <div>
+          <p className="field-label" id="goal-category-label">Category (optional)</p>
+          <div className="flex flex-wrap gap-2" role="group" aria-labelledby="goal-category-label">
+            {GOAL_CATEGORIES.map((c) => (
+              <button type="button" key={c.key} onClick={() => setCategory(category === c.key ? null : c.key)}
+                aria-pressed={category === c.key} className="chip min-h-[44px]">
+                <span aria-hidden>{c.emoji}</span>{c.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Description */}
+        <div>
+          <label htmlFor="goal-description" className="field-label">Description</label>
+          <textarea id="goal-description" value={description} onChange={(e) => setDescription(e.target.value)}
+            placeholder="What does success look like?" rows={2}
+            className="log-input resize-none" />
+        </div>
+
+        {/* Deadline */}
+        <div>
+          <label htmlFor="goal-deadline" className="field-label flex items-center gap-1.5">
+            <Calendar size={13} aria-hidden /> Deadline
+          </label>
+          <input id="goal-deadline" type="date" value={deadline} onChange={(e) => setDeadline(e.target.value)}
+            className="log-input min-w-0" min={today} />
+        </div>
+
+        {/* Numeric target toggle */}
+        <div className="space-y-2.5">
+          <button type="button" role="switch" aria-checked={hasNumericTarget}
+            onClick={() => setHasNumericTarget(!hasNumericTarget)}
+            className={cn('pressable-dim flex min-h-[56px] w-full items-center gap-3 rounded-xl border p-3 text-left transition-colors',
+              hasNumericTarget ? 'border-gold/40 bg-gold/10 text-gold' : 'border-white/10 bg-white/5 text-muted-foreground'
+            )}>
+            <TrendingUp size={18} className="flex-shrink-0" aria-hidden />
+            <span className="min-w-0 flex-1">
+              <span className="block text-sm font-semibold">Track a number</span>
+              <span className="block truncate text-xs text-muted-foreground">e.g. Save $5,000 · Read 12 books · Lose 5kg</span>
+            </span>
+            <span className={cn('h-6 w-10 flex-shrink-0 rounded-full p-0.5 transition-colors',
+              hasNumericTarget ? 'bg-gold' : 'bg-white/15'
+            )} aria-hidden>
+              <span className={cn('block h-5 w-5 rounded-full bg-white transition-transform',
+                hasNumericTarget && 'translate-x-4'
+              )} />
+            </span>
+          </button>
+
+          {hasNumericTarget && (
+            <div className="grid grid-cols-3 gap-2">
+              <div className="min-w-0">
+                <label htmlFor="goal-now" className="field-label">Now</label>
+                <input id="goal-now" type="number" inputMode="decimal" value={currentValue}
+                  onChange={(e) => setCurrentValue(e.target.value)}
+                  placeholder="0" className="log-input px-3 tabular-nums" />
+              </div>
+              <div className="min-w-0">
+                <label htmlFor="goal-target" className="field-label">Target</label>
+                <input id="goal-target" type="number" inputMode="decimal" value={targetValue}
+                  onChange={(e) => setTargetValue(e.target.value)}
+                  placeholder="100" className="log-input px-3 tabular-nums" />
+              </div>
+              <div className="min-w-0">
+                <label htmlFor="goal-unit" className="field-label">Unit</label>
+                <input id="goal-unit" value={unit} onChange={(e) => setUnit(e.target.value)}
+                  placeholder="$, books…" className="log-input px-3" />
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Milestones */}
+        <div>
+          <p className="field-label">Milestones</p>
+          <div className="space-y-2">
+            {milestones.map((m, i) => (
+              <div key={i} className="flex gap-1">
+                <input type="text" value={m} aria-label={`Milestone ${i + 1}`}
+                  onChange={(e) => { const u = [...milestones]; u[i] = e.target.value; setMilestones(u) }}
+                  placeholder={`Step ${i + 1}`}
+                  className="log-input min-w-0 flex-1" />
+                {milestones.length > 1 && (
+                  <button type="button" onClick={() => setMilestones(milestones.filter((_, j) => j !== i))}
+                    aria-label={`Remove milestone ${i + 1}`}
+                    className="icon-btn h-12 text-red-300">
+                    <X size={18} aria-hidden />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+          <button type="button" onClick={() => setMilestones([...milestones, ''])}
+            className="btn btn-ghost -ml-3 mt-1 text-gold">
+            <Plus size={15} aria-hidden /> Add milestone
+          </button>
+        </div>
+
+        {/* AI suggestions appear AFTER the goal is created — auto-generated below */}
+
+        {/* Link habits */}
+        {habits.length > 0 && (
+          <div>
+            <p className="field-label" id="goal-habits-label">Link to habits</p>
+            <div className="flex flex-wrap gap-2" role="group" aria-labelledby="goal-habits-label">
+              {habits.map((h) => {
+                const on = linkedHabits.includes(h.id)
+                return (
+                  <button type="button" key={h.id} aria-pressed={on}
+                    onClick={() => setLinkedHabits((prev) =>
+                      prev.includes(h.id) ? prev.filter((id) => id !== h.id) : [...prev, h.id]
+                    )}
+                    className={cn('chip min-h-[44px] max-w-full',
+                      on && 'border-primary bg-primary/20 text-primary'
+                    )}>
+                    <span aria-hidden>{h.emoji}</span>
+                    <span className="truncate">{h.name}</span>
+                  </button>
+                )
+              })}
+            </div>
+          </div>
+        )}
+
+        {error && <div className="notice notice-error" role="alert">{error}</div>}
+      </div>
+    </Sheet>
   )
 }
 
@@ -601,7 +791,7 @@ function TabBtn({ label, emoji, count, active, onClick }: {
 // ============================================================
 function GoalCard({
   goal, habits, today, expanded, generatingPlan, analyzingAlignment, generatingStarter,
-  addingItemKey, addedItemKeys,
+  addingItemKey, addedItemKeys, error, onDismissError,
   onToggleExpand, onToggleMilestone, onUpdateNumeric, onGeneratePlan, onCheckAlignment,
   onGenerateStarter, onDismissStarter, onAddStarterTask, onAddStarterHabit, onDelete,
 }: {
@@ -614,6 +804,8 @@ function GoalCard({
   generatingStarter: boolean
   addingItemKey: string | null
   addedItemKeys: Set<string>
+  error: string | null
+  onDismissError: () => void
   onToggleExpand: () => void
   onToggleMilestone: (id: string, done: boolean) => void
   onUpdateNumeric: (newCurrent: number) => void
@@ -621,8 +813,8 @@ function GoalCard({
   onCheckAlignment: () => void
   onGenerateStarter: () => void
   onDismissStarter: () => void
-  onAddStarterTask: (t: { title: string; priority: 'low' | 'medium' | 'high' }, key: string) => void
-  onAddStarterHabit: (h: AiStarterPack['suggested_habits'][number], key: string) => void
+  onAddStarterTask: (t: StarterTask, key: string) => void
+  onAddStarterHabit: (h: StarterHabit, key: string) => void
   onDelete: () => void
 }) {
   const meta = GOAL_TYPE_BY_KEY[goal.goal_type]
@@ -632,136 +824,144 @@ function GoalCard({
   const cat = GOAL_CATEGORIES.find((c) => c.key === goal.category)
   const milestonesDoneCount = goal.goal_milestones.filter((m) => m.done).length
   const isComplete = goal.progress_pct >= 100
+  const panelId = `goal-panel-${goal.id}`
 
   return (
-    <div className={cn('relative overflow-hidden rounded-2xl border bg-gradient-to-br', tone.card)}>
-      <div className="pointer-events-none absolute -right-6 -top-6 h-24 w-24 rounded-full bg-white/3 blur-2xl" />
-
+    <article className={cn('relative min-w-0 overflow-hidden rounded-2xl border bg-gradient-to-br', tone.card)}>
       {/* Header (tappable to expand) */}
-      <button onClick={onToggleExpand} className="relative w-full p-4 text-left">
+      <button type="button" onClick={onToggleExpand} aria-expanded={expanded} aria-controls={panelId}
+        className="pressable-dim block w-full p-4 text-left">
         <div className="flex items-start gap-3">
-          <span className="text-3xl flex-shrink-0">{goal.emoji}</span>
-          <div className="flex-1 min-w-0">
+          <span className="flex-shrink-0 text-3xl leading-none" aria-hidden>{goal.emoji}</span>
+          <div className="min-w-0 flex-1">
             {/* Type + category chips */}
-            <div className="flex items-center gap-1.5 mb-1 flex-wrap">
-              <span className={cn('inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider', tone.chip)}>
-                {meta.emoji} {meta.label}
+            <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
+              <span className={cn('inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wider', tone.chip)}>
+                <span aria-hidden>{meta.emoji}</span> {meta.label}
               </span>
               {cat && (
-                <span className="inline-flex items-center gap-0.5 rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[10px] text-muted-foreground">
-                  {cat.emoji} {cat.label}
+                <span className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[11px] text-muted-foreground">
+                  <span aria-hidden>{cat.emoji}</span> {cat.label}
                 </span>
               )}
               {isComplete && (
-                <span className="inline-flex items-center gap-0.5 text-[10px] text-emerald-400 font-bold">
-                  <Check size={10} /> Complete
+                <span className="badge badge-green">
+                  <Check size={11} aria-hidden /> Complete
                 </span>
               )}
               {goal.ai_alignment && (
-                <span className={cn('inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.5 text-[10px] font-bold tabular-nums',
+                <span className={cn('inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold tabular-nums',
                   goal.ai_alignment.score >= 75 ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
                   : goal.ai_alignment.score >= 50 ? 'border-gold/30 bg-gold/10 text-gold'
                   : goal.ai_alignment.score >= 25 ? 'border-orange-500/30 bg-orange-500/10 text-orange-400'
                   : 'border-red-500/30 bg-red-500/10 text-red-400'
                 )}>
-                  <Compass size={9} /> {goal.ai_alignment.score}% aligned
+                  <Compass size={11} aria-hidden /> {goal.ai_alignment.score}% aligned
                 </span>
               )}
             </div>
-            <p className="font-bold text-foreground leading-tight">{goal.title}</p>
+            <h3 className="break-words font-bold leading-tight text-foreground">{goal.title}</h3>
             {goal.description && (
-              <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">{goal.description}</p>
+              <p className="mt-1 line-clamp-2 break-words text-[13px] leading-snug text-muted-foreground">{goal.description}</p>
             )}
             {goal.deadline && (
-              <p className={cn('text-[11px] mt-1.5',
+              <p className={cn('mt-1.5 flex items-center gap-1.5 text-xs tabular-nums',
                 daysLeft !== null && daysLeft < 0 ? 'text-red-400'
                 : daysLeft !== null && daysLeft < 7 ? 'text-orange-400'
                 : 'text-muted-foreground'
               )}>
-                📅 {new Date(goal.deadline + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
-                {daysLeft !== null && daysLeft > 0 && ` · ${daysLeft} day${daysLeft !== 1 ? 's' : ''} left`}
-                {daysLeft !== null && daysLeft === 0 && ' · today'}
-                {daysLeft !== null && daysLeft < 0 && ` · ${Math.abs(daysLeft)} day${Math.abs(daysLeft) !== 1 ? 's' : ''} overdue`}
+                <Calendar size={12} className="flex-shrink-0" aria-hidden />
+                <span className="min-w-0">
+                  {new Date(goal.deadline + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
+                  {daysLeft !== null && daysLeft > 0 && ` · ${daysLeft} day${daysLeft !== 1 ? 's' : ''} left`}
+                  {daysLeft !== null && daysLeft === 0 && ' · today'}
+                  {daysLeft !== null && daysLeft < 0 && ` · ${Math.abs(daysLeft)} day${Math.abs(daysLeft) !== 1 ? 's' : ''} overdue`}
+                </span>
               </p>
             )}
           </div>
-          <div className="flex flex-col items-end gap-1 flex-shrink-0">
-            <span className={cn('text-lg font-bold tabular-nums',
+          <div className="flex flex-shrink-0 flex-col items-end gap-1.5">
+            <span className={cn('text-lg font-bold leading-none tabular-nums',
               isComplete ? 'text-emerald-400' : goal.progress_pct >= 50 ? 'text-gold' : 'text-foreground'
             )}>{goal.progress_pct}%</span>
-            <div className="flex items-center gap-1">
-              {expanded ? <ChevronUp size={14} className="text-muted-foreground" /> : <ChevronDown size={14} className="text-muted-foreground" />}
-              <button onClick={(e) => { e.stopPropagation(); onDelete() }}
-                className="h-7 w-7 rounded-lg flex items-center justify-center text-muted-foreground/40 hover:text-red-400 hover:bg-red-500/10 transition-colors">
-                <Trash2 size={11} />
-              </button>
-            </div>
+            <ChevronDown size={18} aria-hidden
+              className={cn('text-muted-foreground transition-transform duration-200', expanded && 'rotate-180')} />
           </div>
         </div>
 
-        {/* Numeric progress, if set */}
-        {goal.target_value != null && (
-          <div className="mt-3 flex items-center gap-2 text-[11px]">
-            <Target size={11} className="text-gold" />
-            <span className="font-semibold tabular-nums text-foreground">
-              {goal.current_value ?? 0} / {goal.target_value} {goal.unit ?? ''}
-            </span>
+        {(goal.target_value != null || goal.goal_milestones.length > 0) && (
+          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+            {/* Numeric progress, if set */}
+            {goal.target_value != null && (
+              <span className="flex items-center gap-1.5 font-semibold tabular-nums text-foreground">
+                <Target size={12} className="text-gold" aria-hidden />
+                {goal.current_value ?? 0} / {goal.target_value} {goal.unit ?? ''}
+              </span>
+            )}
+            {/* Milestone count */}
+            {goal.goal_milestones.length > 0 && (
+              <span className="tabular-nums text-muted-foreground">
+                {milestonesDoneCount} / {goal.goal_milestones.length} milestone{goal.goal_milestones.length !== 1 ? 's' : ''} done
+              </span>
+            )}
           </div>
         )}
 
-        {/* Milestone count */}
-        {goal.goal_milestones.length > 0 && (
-          <p className="mt-1.5 text-[11px] text-muted-foreground">
-            {milestonesDoneCount} / {goal.goal_milestones.length} milestone{goal.goal_milestones.length !== 1 ? 's' : ''} done
-          </p>
-        )}
-
         {/* Progress bar */}
-        <div className="mt-3 h-2 w-full rounded-full bg-white/10">
-          <div className={cn('h-full rounded-full transition-all bg-gradient-to-r', tone.bar)}
-            style={{ width: `${goal.progress_pct}%` }} />
+        <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-white/10">
+          <div className={cn('h-full rounded-full bg-gradient-to-r transition-[width] duration-300', tone.bar)}
+            style={{ width: `${Math.min(100, Math.max(0, goal.progress_pct))}%` }} />
         </div>
       </button>
 
       {/* Expanded content */}
       {expanded && (
-        <div className="relative border-t border-white/10 p-4 space-y-4">
+        <div id={panelId} className="space-y-5 border-t border-white/10 p-4 anim-fade">
+          {error && <ErrorNotice message={error} onDismiss={onDismissError} />}
+
           {/* Numeric progress editor */}
           {goal.target_value != null && (
-            <div className="space-y-1.5">
-              <p className="section-header">Progress</p>
+            <div>
+              <p className="section-header mb-2">Progress</p>
               <div className="flex items-center gap-2">
-                <button onClick={() => onUpdateNumeric(Math.max(0, (goal.current_value ?? 0) - 1))}
-                  className="h-8 w-8 rounded-lg bg-white/5 border border-white/10 text-foreground font-bold">−</button>
-                <input type="number" value={goal.current_value ?? 0}
+                <button type="button" onClick={() => onUpdateNumeric(Math.max(0, (goal.current_value ?? 0) - 1))}
+                  aria-label="Decrease progress" className="icon-btn icon-btn-solid h-12 w-12">
+                  <Minus size={18} aria-hidden />
+                </button>
+                <input type="number" inputMode="decimal" value={goal.current_value ?? 0}
+                  aria-label="Current progress"
                   onChange={(e) => onUpdateNumeric(Math.max(0, Number(e.target.value) || 0))}
-                  className="log-input flex-1 text-center text-base font-bold" />
-                <span className="text-xs text-muted-foreground w-14 text-right">/ {goal.target_value} {goal.unit}</span>
-                <button onClick={() => onUpdateNumeric((goal.current_value ?? 0) + 1)}
-                  className="h-8 w-8 rounded-lg bg-white/5 border border-white/10 text-foreground font-bold">+</button>
+                  className="log-input min-w-0 flex-1 px-2 text-center font-bold tabular-nums" />
+                <button type="button" onClick={() => onUpdateNumeric((goal.current_value ?? 0) + 1)}
+                  aria-label="Increase progress" className="icon-btn icon-btn-solid h-12 w-12">
+                  <Plus size={18} aria-hidden />
+                </button>
               </div>
+              <p className="mt-1.5 text-center text-xs tabular-nums text-muted-foreground">
+                / {goal.target_value} {goal.unit}
+              </p>
             </div>
           )}
 
           {/* Milestones */}
           {goal.goal_milestones.length > 0 && (
             <div>
-              <p className="section-header mb-2">Milestones</p>
-              <div className="space-y-1.5">
+              <p className="section-header mb-1">Milestones</p>
+              <div className="-mx-2">
                 {goal.goal_milestones.map((m) => (
-                  <button key={m.id}
+                  <button type="button" key={m.id} role="checkbox" aria-checked={m.done}
                     onClick={() => onToggleMilestone(m.id, m.done)}
-                    className="flex items-center gap-3 w-full text-left group">
-                    <div className={cn('h-5 w-5 rounded flex-shrink-0 border-2 flex items-center justify-center transition-all',
-                      m.done ? 'border-emerald-400 bg-emerald-400' : 'border-white/30 group-hover:border-white/50'
-                    )}>
-                      {m.done && <span className="text-white text-xs">✓</span>}
-                    </div>
-                    <p className={cn('text-sm flex-1', m.done ? 'line-through text-muted-foreground' : 'text-foreground')}>
+                    className="pressable-dim flex min-h-[44px] w-full items-center gap-3 rounded-lg px-2 py-2 text-left">
+                    <span className={cn('flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md border-2 transition-colors',
+                      m.done ? 'border-emerald-400 bg-emerald-400 text-navy' : 'border-white/30'
+                    )} aria-hidden>
+                      {m.done && <Check size={14} strokeWidth={3} />}
+                    </span>
+                    <span className={cn('min-w-0 flex-1 break-words text-sm', m.done ? 'text-muted-foreground line-through' : 'text-foreground')}>
                       {m.title}
-                    </p>
+                    </span>
                     {m.done && m.done_at && (
-                      <span className="text-[10px] text-emerald-400/70 tabular-nums">
+                      <span className="flex-shrink-0 text-[11px] tabular-nums text-emerald-400/80" suppressHydrationWarning>
                         {new Date(m.done_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
                       </span>
                     )}
@@ -777,10 +977,14 @@ function GoalCard({
               <p className="section-header mb-2">Linked habits</p>
               <div className="flex flex-wrap gap-2">
                 {linkedHabitObjs.map((h) => (
-                  <div key={h.id} className="flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1 text-xs">
-                    <span>{h.emoji}</span>
-                    <span className="text-foreground">{h.name}</span>
-                    {h.current_streak > 0 && <span className="text-orange-400">🔥 {h.current_streak}</span>}
+                  <div key={h.id} className="flex max-w-full items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-[13px]">
+                    <span aria-hidden>{h.emoji}</span>
+                    <span className="truncate text-foreground">{h.name}</span>
+                    {h.current_streak > 0 && (
+                      <span className="flex flex-shrink-0 items-center gap-0.5 tabular-nums text-orange-400">
+                        <Flame size={12} aria-hidden /> {h.current_streak}
+                      </span>
+                    )}
                   </div>
                 ))}
               </div>
@@ -803,22 +1007,28 @@ function GoalCard({
           {goal.ai_plan ? (
             <div>
               <p className="section-header mb-2">AI plan</p>
-              <div className="rounded-xl bg-primary/10 border border-primary/20 p-3">
-                <p className="text-sm text-foreground leading-relaxed whitespace-pre-wrap">{goal.ai_plan}</p>
+              <div className="rounded-xl border border-primary/20 bg-primary/10 p-3">
+                <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">{goal.ai_plan}</p>
               </div>
             </div>
           ) : (
-            <button onClick={onGeneratePlan} disabled={generatingPlan}
-              className="flex w-full items-center justify-center gap-2 rounded-xl border border-gold/30
-                         bg-gold/5 py-2.5 text-sm font-semibold text-gold
-                         hover:bg-gold/10 transition-all disabled:opacity-50">
-              <Sparkles size={14} />
+            <button type="button" onClick={onGeneratePlan} disabled={generatingPlan}
+              className="btn btn-block border border-gold/30 bg-gold/5 text-gold">
+              {generatingPlan
+                ? <Loader2 size={15} className="animate-spin" aria-hidden />
+                : <Sparkles size={15} aria-hidden />}
               {generatingPlan ? 'Generating plan…' : 'Generate AI plan'}
             </button>
           )}
+
+          <div className="flex justify-end border-t border-white/[0.08] pt-3">
+            <button type="button" onClick={onDelete} className="btn btn-ghost -mr-2 text-red-300">
+              <Trash2 size={15} aria-hidden /> Delete goal
+            </button>
+          </div>
         </div>
       )}
-    </div>
+    </article>
   )
 }
 
@@ -832,11 +1042,11 @@ function AlignmentCard({ alignment, loading, onCheck }: {
 }) {
   if (!alignment) {
     return (
-      <button onClick={onCheck} disabled={loading}
-        className="flex w-full items-center justify-center gap-2 rounded-xl border border-fuchsia-400/30
-                   bg-fuchsia-500/8 py-2.5 text-sm font-semibold text-fuchsia-300
-                   hover:bg-fuchsia-500/15 transition-all disabled:opacity-50">
-        <Compass size={14} />
+      <button type="button" onClick={onCheck} disabled={loading}
+        className="btn btn-block border border-fuchsia-400/30 bg-fuchsia-500/10 text-fuchsia-300">
+        {loading
+          ? <Loader2 size={15} className="animate-spin" aria-hidden />
+          : <Compass size={15} aria-hidden />}
         {loading ? 'Analyzing your activity…' : 'Check goal alignment'}
       </button>
     )
@@ -844,54 +1054,57 @@ function AlignmentCard({ alignment, loading, onCheck }: {
 
   const score = alignment.score
   const tone =
-    score >= 75 ? { txt: 'text-emerald-400', card: 'border-emerald-500/30 bg-emerald-500/8', verdict: 'Strong alignment' }
-    : score >= 50 ? { txt: 'text-gold', card: 'border-gold/30 bg-gold/8', verdict: 'Some alignment' }
-    : score >= 25 ? { txt: 'text-orange-400', card: 'border-orange-500/30 bg-orange-500/8', verdict: 'Weak alignment' }
-    : { txt: 'text-red-400', card: 'border-red-500/30 bg-red-500/8', verdict: 'Drifting away' }
+    score >= 75 ? { txt: 'text-emerald-400', card: 'border-emerald-500/30 bg-emerald-500/[0.08]', verdict: 'Strong alignment' }
+    : score >= 50 ? { txt: 'text-gold', card: 'border-gold/30 bg-gold/[0.08]', verdict: 'Some alignment' }
+    : score >= 25 ? { txt: 'text-orange-400', card: 'border-orange-500/30 bg-orange-500/[0.08]', verdict: 'Weak alignment' }
+    : { txt: 'text-red-400', card: 'border-red-500/30 bg-red-500/[0.08]', verdict: 'Drifting away' }
 
   const dt = new Date(alignment.analyzed_at)
   const timeStr = dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) +
                   ' · ' + dt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })
 
   return (
-    <div className={cn('rounded-xl border p-4 space-y-3', tone.card)}>
+    <div className={cn('space-y-3 rounded-xl border p-4', tone.card)}>
       <div className="flex items-start gap-3">
-        <Compass size={18} className={cn('mt-0.5', tone.txt)} />
-        <div className="flex-1 min-w-0">
-          <p className="text-[10px] uppercase tracking-wider text-muted-foreground">AI alignment</p>
-          <div className="flex items-baseline gap-2">
+        <Compass size={18} className={cn('mt-0.5 flex-shrink-0', tone.txt)} aria-hidden />
+        <div className="min-w-0 flex-1">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">AI alignment</p>
+          <div className="flex flex-wrap items-baseline gap-x-2">
             <p className={cn('text-2xl font-bold tabular-nums', tone.txt)}>{score}%</p>
             <p className={cn('text-sm font-bold', tone.txt)}>{tone.verdict}</p>
           </div>
         </div>
-        <button onClick={onCheck} disabled={loading}
-          className="h-8 w-8 rounded-lg border border-white/10 bg-white/5 flex items-center justify-center text-muted-foreground hover:bg-white/10 transition-colors disabled:opacity-50"
-          aria-label="Re-analyze">
-          <RefreshCw size={12} className={loading ? 'animate-spin' : ''} />
+        <button type="button" onClick={onCheck} disabled={loading}
+          className="icon-btn icon-btn-solid -mr-1 -mt-1" aria-label="Re-analyze">
+          <RefreshCw size={16} className={loading ? 'animate-spin' : ''} aria-hidden />
         </button>
       </div>
 
       {alignment.doing_well && (
         <div>
-          <p className="text-[10px] font-semibold uppercase tracking-wider text-emerald-400 mb-0.5">✓ Doing well</p>
-          <p className="text-sm text-foreground leading-snug">{alignment.doing_well}</p>
+          <p className="mb-0.5 flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
+            <Check size={11} aria-hidden /> Doing well
+          </p>
+          <p className="break-words text-sm leading-snug text-foreground">{alignment.doing_well}</p>
         </div>
       )}
       {alignment.missing && (
         <div>
-          <p className="text-[10px] font-semibold uppercase tracking-wider text-red-400 mb-0.5 flex items-center gap-1">
-            <AlertTriangle size={9} /> What&apos;s missing
+          <p className="mb-0.5 flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-red-400">
+            <AlertTriangle size={11} aria-hidden /> What&apos;s missing
           </p>
-          <p className="text-sm text-foreground leading-snug">{alignment.missing}</p>
+          <p className="break-words text-sm leading-snug text-foreground">{alignment.missing}</p>
         </div>
       )}
       {alignment.suggested_action && (
         <div>
-          <p className="text-[10px] font-semibold uppercase tracking-wider text-gold mb-0.5">→ This week, do this</p>
-          <p className="text-sm text-foreground leading-snug font-medium">{alignment.suggested_action}</p>
+          <p className="mb-0.5 flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-gold">
+            <ArrowRight size={11} aria-hidden /> This week, do this
+          </p>
+          <p className="break-words text-sm font-medium leading-snug text-foreground">{alignment.suggested_action}</p>
         </div>
       )}
-      <p className="text-[10px] text-muted-foreground/60 pt-1 border-t border-white/5">
+      <p className="border-t border-white/[0.08] pt-2 text-[11px] text-muted-foreground" suppressHydrationWarning>
         Last analyzed {timeStr}
       </p>
     </div>
@@ -901,6 +1114,23 @@ function AlignmentCard({ alignment, loading, onCheck }: {
 // ============================================================
 // AI Starter pack card — suggested tasks + habits to start now
 // ============================================================
+function AddButton({ added, adding, onClick, label, tone }: {
+  added: boolean; adding: boolean; onClick: () => void; label: string; tone: 'emerald' | 'cyan'
+}) {
+  return (
+    <button type="button" onClick={onClick} disabled={added || adding}
+      aria-label={added ? `${label} added` : `Add ${label}`}
+      className={cn('btn btn-sm flex-shrink-0 disabled:opacity-100',
+        added ? 'border border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
+          : tone === 'emerald' ? 'bg-emerald-500 text-white' : 'bg-cyan-500 text-white'
+      )}>
+      {added ? <><Check size={13} aria-hidden /> Added</>
+        : adding ? <Loader2 size={13} className="animate-spin" aria-hidden />
+        : <><Plus size={13} aria-hidden /> Add</>}
+    </button>
+  )
+}
+
 function StarterPackCard({
   goal, loading, addingKey, addedKeys,
   onGenerate, onDismiss, onAddTask, onAddHabit,
@@ -911,80 +1141,71 @@ function StarterPackCard({
   addedKeys: Set<string>
   onGenerate: () => void
   onDismiss: () => void
-  onAddTask: (t: { title: string; priority: 'low' | 'medium' | 'high' }, key: string) => void
-  onAddHabit: (h: AiStarterPack['suggested_habits'][number], key: string) => void
+  onAddTask: (t: StarterTask, key: string) => void
+  onAddHabit: (h: StarterHabit, key: string) => void
 }) {
   const pack = goal.ai_starter_pack
 
   if (!pack && !loading) {
     return (
-      <button onClick={onGenerate}
-        className="flex w-full items-center justify-center gap-2 rounded-xl border border-cyan-400/30
-                   bg-gradient-to-br from-cyan-500/15 to-blue-700/10 py-2.5 text-sm font-semibold text-cyan-300
-                   hover:from-cyan-500/20 hover:to-blue-700/15 transition-all">
-        <Rocket size={14} />
+      <button type="button" onClick={onGenerate}
+        className="btn btn-block border border-cyan-400/30 bg-gradient-to-br from-cyan-500/15 to-blue-700/10 text-cyan-300">
+        <Rocket size={15} aria-hidden />
         Get AI starter pack
       </button>
     )
   }
 
-  if (loading && !pack) {
+  if (!pack) {
+    // Skeleton in the shape of the pack that is about to land.
     return (
-      <div className="rounded-xl border border-cyan-400/30 bg-cyan-500/8 p-4 flex items-center gap-3">
-        <RefreshCw size={14} className="animate-spin text-cyan-400" />
-        <p className="text-sm text-cyan-300">Generating starter pack…</p>
+      <div className="space-y-3 rounded-xl border border-cyan-400/30 bg-cyan-500/[0.08] p-4" role="status" aria-busy="true">
+        <p className="flex items-center gap-2 text-sm text-cyan-300">
+          <Rocket size={15} aria-hidden /> Generating starter pack…
+        </p>
+        <div className="skeleton h-3 w-full opacity-70" />
+        <div className="skeleton h-11 w-full" />
+        <div className="skeleton h-11 w-full" />
       </div>
     )
   }
 
   return (
-    <div className="relative overflow-hidden rounded-xl border border-cyan-400/30
-                    bg-gradient-to-br from-cyan-500/10 via-blue-700/5 to-transparent p-4 space-y-3">
-      <div className="pointer-events-none absolute -right-6 -top-6 h-24 w-24 rounded-full bg-cyan-500/15 blur-2xl" />
-
+    <div className="space-y-3 rounded-xl border border-cyan-400/30 bg-gradient-to-br from-cyan-500/10 via-blue-700/5 to-transparent p-4">
       {/* Header */}
-      <div className="relative flex items-start gap-2">
-        <Rocket size={16} className="text-cyan-400 mt-0.5 flex-shrink-0" />
-        <div className="flex-1 min-w-0">
-          <p className="text-[10px] uppercase tracking-wider text-muted-foreground">AI starter pack</p>
-          <p className="text-xs text-foreground leading-snug mt-0.5">{pack!.summary}</p>
+      <div className="flex items-start gap-2">
+        <Rocket size={16} className="mt-0.5 flex-shrink-0 text-cyan-400" aria-hidden />
+        <div className="min-w-0 flex-1">
+          <p className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">AI starter pack</p>
+          <p className="mt-0.5 break-words text-[13px] leading-snug text-foreground">{pack.summary}</p>
         </div>
-        <div className="flex items-center gap-1 flex-shrink-0">
-          <button onClick={onGenerate} disabled={loading}
-            className="h-9 w-9 rounded-lg border border-white/10 bg-white/5 flex items-center justify-center text-muted-foreground hover:bg-white/10 transition-colors disabled:opacity-50"
-            aria-label="Re-generate">
-            <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
+        <div className="-mr-1.5 -mt-1.5 flex flex-shrink-0 items-center">
+          <button type="button" onClick={onGenerate} disabled={loading} className="icon-btn -mr-1.5" aria-label="Re-generate">
+            <RefreshCw size={16} className={loading ? 'animate-spin' : ''} aria-hidden />
           </button>
-          <button onClick={onDismiss} disabled={loading}
-            className="h-9 w-9 rounded-lg border border-white/10 bg-white/5 flex items-center justify-center text-muted-foreground hover:text-red-400 hover:bg-red-500/10 transition-colors disabled:opacity-50"
-            aria-label="Close">
-            <X size={16} />
+          <button type="button" onClick={onDismiss} disabled={loading} className="icon-btn" aria-label="Close">
+            <X size={16} aria-hidden />
           </button>
         </div>
       </div>
 
       {/* Suggested tasks */}
-      {pack!.suggested_tasks.length > 0 && (
-        <div className="relative">
-          <p className="text-[10px] uppercase tracking-wider text-emerald-300 mb-1.5">Daily tasks for today</p>
+      {pack.suggested_tasks.length > 0 && (
+        <div>
+          <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-emerald-300">Daily tasks for today</p>
           <div className="space-y-1.5">
-            {pack!.suggested_tasks.map((t, i) => {
+            {pack.suggested_tasks.map((t, i) => {
               const key = `t-${goal.id}-${i}-${t.title}`
-              const added = addedKeys.has(key)
               const dot =
                 t.priority === 'high'   ? 'bg-red-500'
               : t.priority === 'medium' ? 'bg-gold' : 'bg-white/30'
               return (
-                <div key={key} className="rounded-lg border border-white/10 bg-white/5 p-2.5 flex items-center gap-2">
-                  <span className={cn('h-2 w-2 rounded-full flex-shrink-0', dot)} />
-                  <p className="text-xs text-foreground flex-1 truncate">{t.title}</p>
-                  <button onClick={() => onAddTask(t, key)} disabled={added || addingKey === key}
-                    className={cn('rounded-md px-2.5 py-1 text-[10px] font-semibold transition-all flex-shrink-0',
-                      added ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                        : 'bg-emerald-500 text-white hover:bg-emerald-400 disabled:opacity-50'
-                    )}>
-                    {added ? '✓ Added' : addingKey === key ? '…' : '+ Add'}
-                  </button>
+                <div key={key} className="surface-inset flex items-center gap-2.5 py-1.5 pl-3 pr-1.5">
+                  <span className={cn('h-2 w-2 flex-shrink-0 rounded-full', dot)} title={`${t.priority} priority`} />
+                  <p className="min-w-0 flex-1 break-words text-[13px] leading-snug text-foreground">{t.title}</p>
+                  <AddButton label={t.title} tone="emerald"
+                    added={addedKeys.has(key)} adding={addingKey === key}
+                    onClick={() => onAddTask(t, key)} />
                 </div>
               )
             })}
@@ -993,36 +1214,31 @@ function StarterPackCard({
       )}
 
       {/* Suggested habits */}
-      {pack!.suggested_habits.length > 0 && (
-        <div className="relative">
-          <p className="text-[10px] uppercase tracking-wider text-cyan-300 mb-1.5">Habits to build</p>
+      {pack.suggested_habits.length > 0 && (
+        <div>
+          <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-cyan-300">Habits to build</p>
           <div className="space-y-1.5">
-            {pack!.suggested_habits.map((h, i) => {
+            {pack.suggested_habits.map((h, i) => {
               const key = `h-${goal.id}-${i}-${h.name}`
-              const added = addedKeys.has(key)
               return (
-                <div key={key} className="rounded-lg border border-white/10 bg-white/5 p-2.5 flex items-center gap-2">
-                  <span className="text-base">{h.emoji || '⭐'}</span>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-xs font-semibold text-foreground truncate">{h.name}</p>
-                    <p className="text-[10px] text-muted-foreground">
+                <div key={key} className="surface-inset flex items-center gap-2.5 py-1.5 pl-3 pr-1.5">
+                  <span className="text-base" aria-hidden>{h.emoji || '⭐'}</span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[13px] font-semibold text-foreground">{h.name}</p>
+                    <p className="truncate text-xs text-muted-foreground">
                       {h.type === 'simple' ? 'Yes/No · daily'
                         : h.type === 'counter' ? `${h.target_value ?? '?'} ${h.unit ?? ''} · daily`
                         : `${h.time_target_mins ?? '?'} min · daily`}
                     </p>
                   </div>
-                  <button onClick={() => onAddHabit(h, key)} disabled={added || addingKey === key}
-                    className={cn('rounded-md px-2.5 py-1 text-[10px] font-semibold transition-all flex-shrink-0',
-                      added ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                        : 'bg-cyan-500 text-white hover:bg-cyan-400 disabled:opacity-50'
-                    )}>
-                    {added ? '✓ Added' : addingKey === key ? '…' : '+ Add'}
-                  </button>
+                  <AddButton label={h.name} tone="cyan"
+                    added={addedKeys.has(key)} adding={addingKey === key}
+                    onClick={() => onAddHabit(h, key)} />
                 </div>
               )
             })}
           </div>
-          <p className="text-[10px] text-muted-foreground/60 mt-1.5">
+          <p className="mt-2 text-[11px] leading-snug text-muted-foreground">
             Habits added here are auto-linked to this goal so AI alignment can track them.
           </p>
         </div>

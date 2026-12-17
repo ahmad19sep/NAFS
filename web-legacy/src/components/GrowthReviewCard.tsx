@@ -3,7 +3,7 @@
 import { useState } from 'react'
 import { TrendingUp, Loader2, RefreshCw } from 'lucide-react'
 import RichText from '@/components/RichText'
-import { timeAgo } from '@/lib/utils'
+import { cn, timeAgo } from '@/lib/utils'
 import { aiModelLabel } from '@/lib/ai-model-label'
 
 /**
@@ -28,9 +28,11 @@ interface Props {
   initial: GrowthReview | null
   /** Which model will answer right now. From the server, so it is true. */
   deepModel: 'gemini' | 'anthropic' | 'cloudflare'
+  /** Outer spacing. Defaults to the bottom margin the coach screen expects. */
+  className?: string
 }
 
-export default function GrowthReviewCard({ initial, deepModel }: Props) {
+export default function GrowthReviewCard({ initial, deepModel, className = 'mb-6' }: Props) {
   const [review, setReview] = useState<GrowthReview | null>(initial)
   const [running, setRunning] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -66,48 +68,60 @@ export default function GrowthReviewCard({ initial, deepModel }: Props) {
   const modelLine = `Written by ${aiModelLabel(review?.model_used, deepModel)} · once a day`
 
   return (
-    <div className="nafs-card p-5 mb-6">
-      <div className="flex items-center justify-between mb-1">
-        <div className="flex items-center gap-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gold/10 border border-gold/20">
-            <TrendingUp size={15} className="text-gold" />
-          </div>
-          <div>
-            <p className="text-sm font-bold text-foreground leading-tight">Growth review</p>
-            <p className="text-[10px] text-muted-foreground">{modelLine}</p>
-          </div>
+    <section className={cn('nafs-card p-4 sm:p-5', className)} aria-labelledby="growth-review-title" aria-busy={running}>
+      <div className="flex items-center gap-3">
+        <span className="icon-tile icon-tile-gold" aria-hidden>
+          <TrendingUp size={18} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h2 id="growth-review-title" className="section-title">Growth review</h2>
+          <p className="mt-0.5 truncate text-xs text-muted-foreground">{modelLine}</p>
         </div>
         {review && (
-          <span className="text-[11px] text-muted-foreground">{timeAgo(review.generated_at)}</span>
+          <span className="flex-shrink-0 self-start pt-0.5 text-xs tabular-nums text-muted-foreground">
+            {timeAgo(review.generated_at)}
+          </span>
         )}
       </div>
 
-      <p className="mt-2 text-xs text-muted-foreground leading-relaxed">
+      <p className="mt-3 text-[13px] leading-relaxed text-muted-foreground">
         What you are improving at, where you lack, the pattern underneath, three rules
         for the week, and one question — from your last 30 days, this week against last,
         and this month against last.
       </p>
 
       {review ? (
-        <div className="mt-4 text-sm text-foreground leading-relaxed">
+        // The previous review stays readable (dimmed) while a new one is written.
+        <div className={cn(
+          'mt-4 break-words border-t border-white/[0.08] pt-4 text-[15px] leading-relaxed text-foreground transition-opacity',
+          running && 'opacity-60',
+        )}>
           <RichText text={review.content_md} />
         </div>
+      ) : running ? (
+        <div className="surface-inset mt-4 space-y-2.5 p-4" aria-hidden>
+          <div className="skeleton h-3.5 w-1/3" />
+          <div className="skeleton h-3 w-full opacity-70" />
+          <div className="skeleton h-3 w-11/12 opacity-70" />
+          <div className="skeleton h-3 w-2/3 opacity-70" />
+        </div>
       ) : (
-        <p className="mt-4 text-sm text-muted-foreground">No review yet.</p>
+        <div className="surface-inset mt-4 px-4 py-5 text-center">
+          <p className="text-sm font-medium text-foreground">No review yet.</p>
+        </div>
       )}
 
-      {note && <p className="mt-3 text-[11px] text-muted-foreground">{note}</p>}
-      {error && <p className="mt-3 text-xs text-red-400">{error}</p>}
+      {note && <p className="field-hint mt-3" role="status">{note}</p>}
+      {error && <div className="notice notice-error mt-3" role="alert">{error}</div>}
 
-      <button onClick={run} disabled={running}
-        className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl bg-primary px-4 py-3
-                   text-sm font-semibold text-white transition-all active:scale-[0.99] disabled:opacity-50">
+      <button type="button" onClick={run} disabled={running}
+        className="btn btn-teal btn-block mt-4 min-h-[48px]">
         {running
-          ? <><Loader2 size={15} className="animate-spin" /> Reading your month…</>
+          ? <><Loader2 size={16} className="animate-spin" aria-hidden /> Reading your month…</>
           : review
-            ? <><RefreshCw size={15} /> Review again</>
-            : <><TrendingUp size={15} /> Write my review</>}
+            ? <><RefreshCw size={16} aria-hidden /> Review again</>
+            : <><TrendingUp size={16} aria-hidden /> Write my review</>}
       </button>
-    </div>
+    </section>
   )
 }

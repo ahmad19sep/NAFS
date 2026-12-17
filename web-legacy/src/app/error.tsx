@@ -1,7 +1,7 @@
 'use client'
 
 import { useEffect } from 'react'
-import { AlertTriangle, RefreshCw, Home } from 'lucide-react'
+import { AlertTriangle, RefreshCw, Home, WifiOff } from 'lucide-react'
 import Link from 'next/link'
 
 export default function ErrorBoundary({ error, reset }: { error: Error & { digest?: string }; reset: () => void }) {
@@ -12,39 +12,48 @@ export default function ErrorBoundary({ error, reset }: { error: Error & { diges
     error?.message?.toLowerCase().includes('timeout') ||
     error?.message?.toLowerCase().includes('network')
 
+  const Icon = isNetworkErr ? WifiOff : AlertTriangle
+
   return (
-    <div className="flex min-h-screen flex-col items-center justify-center bg-background px-6 py-10">
-      <div className="nafs-card w-full max-w-sm p-6 text-center space-y-4">
-        <div className="mx-auto h-14 w-14 rounded-2xl bg-orange-500/15 border border-orange-400/30 flex items-center justify-center">
-          <AlertTriangle size={26} className="text-orange-400" />
+    <div
+      className="min-h-app flex flex-col items-center justify-center px-5"
+      style={{
+        paddingTop: 'calc(env(safe-area-inset-top, 0px) + 2.5rem)',
+        paddingBottom: 'calc(env(safe-area-inset-bottom, 0px) + 2.5rem)',
+      }}
+    >
+      <div className="nafs-card anim-up w-full max-w-sm space-y-5 p-6 text-center" role="alert">
+        <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-gold/30 bg-gold/10">
+          <Icon size={26} className="text-gold" aria-hidden />
         </div>
         <div>
-          <h1 className="text-lg font-bold text-foreground">
+          <h1 className="text-xl font-bold text-foreground">
             {isNetworkErr ? "Can't reach the server" : 'Something went wrong'}
           </h1>
-          <p className="text-sm text-muted-foreground mt-2 leading-relaxed">
+          <p className="mt-2 text-sm leading-relaxed text-muted-foreground">
             {isNetworkErr
-              ? 'Your connection to Ascend dropped. Check your wifi/internet and try again — your data is safe.'
-              : 'Ascend hit an unexpected error. The team has been notified. Try refreshing.'}
+              ? 'Your connection to NAFS dropped. Check your wifi/internet and try again — your data is safe.'
+              : 'NAFS hit an unexpected error. The team has been notified. Try refreshing.'}
           </p>
         </div>
 
         {error?.message && !isNetworkErr && (
           <details className="text-left">
-            <summary className="text-[11px] text-muted-foreground/70 cursor-pointer">Details</summary>
-            <pre className="mt-2 text-[10px] text-muted-foreground/60 whitespace-pre-wrap break-all p-2 rounded-lg bg-white/3">
+            <summary className="flex min-h-[36px] cursor-pointer items-center text-xs text-muted-foreground">
+              Details
+            </summary>
+            <pre className="surface-inset mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-all p-3 text-[11px] leading-relaxed text-muted-foreground">
               {error.message}{error.digest ? `\n\nDigest: ${error.digest}` : ''}
             </pre>
           </details>
         )}
 
-        <div className="flex gap-2 pt-2">
-          <button onClick={() => reset()}
-            className="flex-1 flex items-center justify-center gap-1.5 rounded-xl bg-primary py-3 text-sm font-semibold text-white hover:bg-teal-light active:scale-95">
-            <RefreshCw size={14} /> Try again
+        <div className="flex gap-2">
+          <button type="button" onClick={() => reset()} className="btn btn-gold flex-1">
+            <RefreshCw size={16} aria-hidden /> Try again
           </button>
-          <Link href="/dashboard" className="flex-1 flex items-center justify-center gap-1.5 rounded-xl border border-white/10 py-3 text-sm font-semibold text-muted-foreground hover:bg-white/5">
-            <Home size={14} /> Home
+          <Link href="/dashboard" prefetch className="btn btn-secondary flex-1">
+            <Home size={16} aria-hidden /> Home
           </Link>
         </div>
       </div>

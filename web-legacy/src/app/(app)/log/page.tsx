@@ -2,12 +2,16 @@
 
 export const dynamic = 'force-dynamic'
 
-import { useState, useRef } from 'react'
+import { useState, useRef, useMemo, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { computeWeightedHours, computeRequiredPerDay, computeTodaysPull, computeIdentityScore } from '@/lib/mapping-engine'
 import { todayString, getMoodEmoji } from '@/lib/utils'
-import { Camera, Mic, MicOff } from 'lucide-react'
+import { Camera, Check, Minus, Plus, X, Loader2, Moon, Target, BookOpen, Dumbbell, Smile, PenLine } from 'lucide-react'
+import PageHeader from '@/components/ui/PageHeader'
+
+// 44px-tall touch area for native sliders, tinted to the brand
+const RANGE = 'h-11 min-w-0 flex-1 accent-[#C9A227]'
 
 const PRAYER_NAMES = ['Fajr', 'Dhuhr', 'Asr', 'Maghrib', 'Isha']
 
@@ -52,6 +56,9 @@ export default function LogPage() {
   const [reflection, setReflection] = useState('')
   const [photoUrls, setPhotoUrls] = useState<string[]>([])
   const [voiceNoteUrl, setVoiceNoteUrl] = useState<string | null>(null)
+
+  // Warm the route the save button lands on
+  useEffect(() => { router.prefetch('/dashboard') }, [router])
 
   function togglePrayer(name: string, field: 'completed' | 'onTime') {
     setPrayers((prev) => ({
@@ -177,232 +184,279 @@ export default function LogPage() {
     router.push('/dashboard')
   }
 
+  const weightedTotal = useMemo(
+    () => computeWeightedHours(activities.map((a) => ({ weight: a.weight, hours: a.hours }))),
+    [activities],
+  )
+  const prayersDone = PRAYER_NAMES.filter((n) => prayers[n].completed).length
+
   return (
-    <div className="mx-auto max-w-md space-y-6 px-4">
-      <div className="pt-2">
-        <h1 className="text-2xl font-bold text-foreground">Daily Log</h1>
-        <p className="mt-1 text-sm text-muted-foreground">
+    <div className="page-shell page-stack">
+      <PageHeader
+        title="Daily Log"
+        subtitle={<span suppressHydrationWarning>
           {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
-        </p>
-      </div>
+        </span>}
+      />
 
-      {/* Prayers */}
-      <section className="nafs-card p-5">
-        <p className="section-header mb-4">🕌 Prayers</p>
-        <div className="space-y-3">
-          {PRAYER_NAMES.map((name) => (
-            <div key={name} className="flex items-center justify-between">
-              <span className="font-medium text-foreground">{name}</span>
+      <div className="page-grid-2 items-start">
+        {/* Prayers */}
+        <section className="nafs-card p-5" aria-labelledby="log-prayers">
+          <div className="mb-2 flex items-center justify-between gap-3">
+            <h2 id="log-prayers" className="section-header flex items-center gap-2">
+              <Moon size={14} aria-hidden className="text-gold" /> Prayers
+            </h2>
+            <span className="badge tabular-nums">{prayersDone}/{PRAYER_NAMES.length}</span>
+          </div>
+          <div className="divide-y divide-white/[0.06]">
+            {PRAYER_NAMES.map((name) => (
+              <div key={name} className="flex min-h-[52px] items-center justify-between gap-3">
+                <span className="min-w-0 truncate text-[15px] font-medium text-foreground">{name}</span>
+                <div className="flex flex-shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => togglePrayer(name, 'onTime')}
+                    disabled={!prayers[name].completed}
+                    aria-pressed={prayers[name].onTime}
+                    aria-label={`${name} on time`}
+                    className="chip min-h-[44px] disabled:opacity-40"
+                  >
+                    On time
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      togglePrayer(name, 'completed')
+                      if (prayers[name].completed) togglePrayer(name, 'onTime')
+                    }}
+                    role="checkbox"
+                    aria-checked={prayers[name].completed}
+                    aria-label={`${name} prayed`}
+                    className="pressable -mr-2 flex h-11 w-11 items-center justify-center"
+                  >
+                    <span aria-hidden className={`flex h-7 w-7 items-center justify-center rounded-full border-2 transition-colors
+                      ${prayers[name].completed
+                        ? 'border-emerald-400 bg-emerald-400/20'
+                        : 'border-white/25 bg-transparent'}`}>
+                      {prayers[name].completed && <Check size={15} strokeWidth={3} className="text-emerald-400" />}
+                    </span>
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Dream work activities */}
+        <section className="nafs-card p-5" aria-labelledby="log-dream">
+          <h2 id="log-dream" className="section-header mb-4 flex items-center gap-2">
+            <Target size={14} aria-hidden className="text-gold" /> Dream work hours
+          </h2>
+          <div className="space-y-3">
+            {activities.map((act, i) => (
+              <div key={i}>
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor={`log-act-${i}`} className="min-w-0 truncate text-sm text-foreground">{act.name}</label>
+                  <span className={`badge flex-shrink-0 tabular-nums
+                    ${act.weight >= 2.5 ? 'badge-green'
+                      : act.weight >= 1.5 ? 'badge-gold'
+                      : 'bg-orange-500/15 text-orange-300'}`}>
+                    {act.weight}×
+                  </span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <input
+                    id={`log-act-${i}`}
+                    type="range"
+                    min={0}
+                    max={12}
+                    step={0.5}
+                    value={act.hours}
+                    onChange={(e) => {
+                      const updated = [...activities]
+                      updated[i] = { ...act, hours: Number(e.target.value) }
+                      setActivities(updated)
+                    }}
+                    className={RANGE}
+                  />
+                  <span className="w-12 flex-shrink-0 text-right text-sm font-bold tabular-nums text-gold">
+                    {act.hours}h
+                  </span>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Weighted total preview */}
+          <div className="surface-inset mt-3 flex items-center justify-between gap-3 px-4 py-3" aria-live="polite">
+            <div className="min-w-0">
+              <p className="text-[13px] font-medium text-foreground">Weighted total today</p>
+              <p className="text-xs text-muted-foreground">weighted hours</p>
+            </div>
+            <p className="stat-value text-2xl text-gold">{weightedTotal.toFixed(1)}</p>
+          </div>
+        </section>
+
+        {/* Study, sleep, screen time */}
+        <section className="nafs-card p-5" aria-labelledby="log-study">
+          <h2 id="log-study" className="section-header mb-4 flex items-center gap-2">
+            <BookOpen size={14} aria-hidden className="text-gold" /> Study &amp; lifestyle
+          </h2>
+          <div className="space-y-4">
+            <div>
+              <label htmlFor="log-study-hours" className="block text-sm text-foreground">Study hours (non-dream work)</label>
               <div className="flex items-center gap-3">
-                <button
-                  onClick={() => togglePrayer(name, 'onTime')}
-                  disabled={!prayers[name].completed}
-                  className={`rounded-lg px-3 py-1.5 text-xs font-semibold transition-all
-                    ${prayers[name].onTime
-                      ? 'bg-gold/20 text-gold border border-gold/30'
-                      : 'bg-white/5 text-muted-foreground border border-white/10 disabled:opacity-30'}`}
-                >
-                  On time
-                </button>
-                <button
-                  onClick={() => {
-                    togglePrayer(name, 'completed')
-                    if (prayers[name].completed) togglePrayer(name, 'onTime')
-                  }}
-                  className={`h-7 w-7 rounded-full border-2 transition-all
-                    ${prayers[name].completed
-                      ? 'border-emerald-400 bg-emerald-400/20'
-                      : 'border-white/20 bg-transparent'}`}
-                >
-                  {prayers[name].completed && <span className="text-emerald-400 text-sm">✓</span>}
-                </button>
+                <input id="log-study-hours" type="range" min={0} max={12} step={0.5} value={studyHours}
+                  onChange={(e) => setStudyHours(Number(e.target.value))} className={RANGE} />
+                <span className="w-12 flex-shrink-0 text-right text-sm font-bold tabular-nums text-gold">{studyHours}h</span>
               </div>
             </div>
-          ))}
-        </div>
-      </section>
 
-      {/* Dream work activities */}
-      <section className="nafs-card p-5">
-        <p className="section-header mb-4">🌠 Dream work hours</p>
-        <div className="space-y-4">
-          {activities.map((act, i) => (
-            <div key={i}>
-              <div className="flex items-center justify-between mb-1">
-                <span className="text-sm text-foreground">{act.name}</span>
-                <span className={`text-xs font-bold px-2 py-0.5 rounded-full
-                  ${act.weight >= 2.5 ? 'bg-emerald-500/20 text-emerald-400'
-                    : act.weight >= 1.5 ? 'bg-gold/20 text-gold'
-                    : 'bg-orange-500/20 text-orange-400'}`}>
-                  {act.weight}×
-                </span>
-              </div>
+            <div>
+              <label htmlFor="log-screen" className="block text-sm text-foreground">Screen time (mins)</label>
               <div className="flex items-center gap-3">
-                <input
-                  type="range"
-                  min={0}
-                  max={12}
-                  step={0.5}
-                  value={act.hours}
-                  onChange={(e) => {
-                    const updated = [...activities]
-                    updated[i] = { ...act, hours: Number(e.target.value) }
-                    setActivities(updated)
-                  }}
-                  className="flex-1"
-                />
-                <span className="w-12 text-right font-bold tabular-nums text-gold text-sm">
-                  {act.hours}h
+                <input id="log-screen" type="range" min={0} max={600} step={15} value={screenMins}
+                  onChange={(e) => setScreenMins(Number(e.target.value))} className={RANGE} />
+                <span className={`w-14 flex-shrink-0 text-right text-sm font-bold tabular-nums
+                  ${screenMins > 240 ? 'text-red-400' : screenMins > 120 ? 'text-orange-400' : 'text-emerald-400'}`}>
+                  {screenMins}m
                 </span>
               </div>
             </div>
-          ))}
-        </div>
 
-        {/* Weighted total preview */}
-        <div className="mt-4 rounded-xl bg-primary/10 border border-primary/20 p-3">
-          <p className="text-xs text-muted-foreground">Weighted total today</p>
-          <p className="text-2xl font-bold text-gold tabular-nums">
-            {computeWeightedHours(activities.map((a) => ({ weight: a.weight, hours: a.hours }))).toFixed(1)}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="min-w-0">
+                <label htmlFor="log-sleep-start" className="field-label">Slept at</label>
+                <input id="log-sleep-start" type="time" value={sleepStart} onChange={(e) => setSleepStart(e.target.value)}
+                  className="log-input min-w-0 px-3" />
+              </div>
+              <div className="min-w-0">
+                <label htmlFor="log-sleep-end" className="field-label">Woke at</label>
+                <input id="log-sleep-end" type="time" value={sleepEnd} onChange={(e) => setSleepEnd(e.target.value)}
+                  className="log-input min-w-0 px-3" />
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Quran + exercise */}
+        <section className="nafs-card p-5" aria-labelledby="log-deen">
+          <h2 id="log-deen" className="section-header mb-4 flex items-center gap-2">
+            <Dumbbell size={14} aria-hidden className="text-gold" /> Deen &amp; body
+          </h2>
+          <div className="space-y-4">
+            <div>
+              <p id="log-quran-label" className="mb-2 text-sm text-foreground">Quran pages read today</p>
+              <div className="flex items-center gap-3" role="group" aria-labelledby="log-quran-label">
+                <button type="button" onClick={() => setQuranPages(Math.max(0, quranPages - 1))}
+                  disabled={quranPages === 0} aria-label="One page fewer"
+                  className="icon-btn icon-btn-solid"><Minus size={18} aria-hidden /></button>
+                <span className="stat-value flex-1 text-center text-2xl text-gold" aria-live="polite">{quranPages}</span>
+                <button type="button" onClick={() => setQuranPages(quranPages + 1)} aria-label="One page more"
+                  className="icon-btn icon-btn-solid"><Plus size={18} aria-hidden /></button>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setExercised(!exercised)}
+              aria-pressed={exercised}
+              className={`btn btn-block border
+                ${exercised
+                  ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-300'
+                  : 'border-white/10 bg-white/5 text-muted-foreground active:bg-white/10'}`}
+            >
+              {exercised && <Check size={16} aria-hidden />}
+              {exercised ? 'Exercised today' : 'Mark exercise done'}
+            </button>
+          </div>
+        </section>
+
+        {/* Mood */}
+        <section className="nafs-card p-5" aria-labelledby="log-mood">
+          <h2 id="log-mood" className="section-header mb-3 flex items-center gap-2">
+            <Smile size={14} aria-hidden className="text-gold" /> Mood
+          </h2>
+          <div className="flex items-center gap-3">
+            <span className="w-9 flex-shrink-0 text-center text-3xl leading-none" aria-hidden>{getMoodEmoji(mood)}</span>
+            <input type="range" min={1} max={10} value={mood} aria-labelledby="log-mood"
+              onChange={(e) => setMood(Number(e.target.value))} className={RANGE} />
+            <span className="w-6 flex-shrink-0 text-right font-bold tabular-nums text-gold">{mood}</span>
+          </div>
+        </section>
+
+        {/* Photo proof */}
+        <section className="nafs-card p-5" aria-labelledby="log-photos">
+          <h2 id="log-photos" className="section-header mb-2 flex items-center gap-2">
+            <Camera size={14} aria-hidden className="text-gold" /> Photo proof
+          </h2>
+          <p className="mb-3 text-[13px] leading-relaxed text-muted-foreground">
+            Attach a photo of your work — code on screen, book page, prayer rug.
+            The act of taking the photo forces honesty.
           </p>
-          <p className="text-xs text-muted-foreground">weighted hours</p>
-        </div>
-      </section>
-
-      {/* Study, sleep, screen time */}
-      <section className="nafs-card p-5">
-        <p className="section-header mb-4">📚 Study & lifestyle</p>
-        <div className="space-y-5">
-          <div>
-            <label className="text-sm text-foreground mb-2 block">Study hours (non-dream work)</label>
-            <div className="flex items-center gap-3">
-              <input type="range" min={0} max={12} step={0.5} value={studyHours}
-                onChange={(e) => setStudyHours(Number(e.target.value))} className="flex-1" />
-              <span className="w-10 text-right font-bold text-gold text-sm tabular-nums">{studyHours}h</span>
-            </div>
+          <div className="flex flex-wrap gap-3">
+            {photoUrls.map((url, i) => (
+              <div key={url} className="relative h-20 w-20">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={url} alt={`Proof ${i + 1}`} width={80} height={80} loading="lazy" decoding="async"
+                  className="h-20 w-20 rounded-xl border border-white/10 object-cover" />
+                {/* 44px hit area around a small visible badge */}
+                <button
+                  type="button"
+                  onClick={() => setPhotoUrls((prev) => prev.filter((_, j) => j !== i))}
+                  aria-label={`Remove photo ${i + 1}`}
+                  className="pressable absolute -right-4 -top-4 flex h-11 w-11 items-center justify-center"
+                >
+                  <span className="flex h-6 w-6 items-center justify-center rounded-full bg-red-500 text-white shadow ring-2 ring-background">
+                    <X size={13} strokeWidth={3} aria-hidden />
+                  </span>
+                </button>
+              </div>
+            ))}
+            {uploading && <div className="skeleton h-20 w-20 rounded-xl" aria-hidden />}
+            <button
+              type="button"
+              onClick={() => fileRef.current?.click()}
+              disabled={uploading}
+              aria-busy={uploading}
+              className={`pressable flex items-center justify-center gap-2 rounded-xl border border-dashed border-white/20
+                         bg-white/5 text-sm text-muted-foreground active:bg-white/10 disabled:opacity-60
+                         ${photoUrls.length > 0 || uploading ? 'h-20 w-20 flex-col text-xs' : 'min-h-[48px] w-full px-4'}`}
+            >
+              <Camera size={18} aria-hidden />
+              {uploading ? 'Uploading…' : photoUrls.length > 0 ? 'Add' : 'Add photo proof'}
+            </button>
           </div>
+          <input ref={fileRef} type="file" accept="image/*" multiple onChange={handlePhotoUpload} className="hidden" />
+        </section>
 
-          <div>
-            <label className="text-sm text-foreground mb-2 block">Screen time (mins)</label>
-            <div className="flex items-center gap-3">
-              <input type="range" min={0} max={600} step={15} value={screenMins}
-                onChange={(e) => setScreenMins(Number(e.target.value))} className="flex-1" />
-              <span className={`w-14 text-right font-bold text-sm tabular-nums
-                ${screenMins > 240 ? 'text-red-400' : screenMins > 120 ? 'text-orange-400' : 'text-emerald-400'}`}>
-                {screenMins}m
-              </span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="text-sm text-foreground mb-2 block">Slept at</label>
-              <input type="time" value={sleepStart} onChange={(e) => setSleepStart(e.target.value)}
-                className="log-input" />
-            </div>
-            <div>
-              <label className="text-sm text-foreground mb-2 block">Woke at</label>
-              <input type="time" value={sleepEnd} onChange={(e) => setSleepEnd(e.target.value)}
-                className="log-input" />
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* Quran + exercise */}
-      <section className="nafs-card p-5">
-        <p className="section-header mb-4">📖 Deen & body</p>
-        <div className="space-y-4">
-          <div>
-            <label className="text-sm text-foreground mb-2 block">Quran pages read today</label>
-            <div className="flex items-center gap-3">
-              <button onClick={() => setQuranPages(Math.max(0, quranPages - 1))}
-                className="h-9 w-9 rounded-xl border border-white/10 bg-white/5 text-lg font-bold text-foreground">−</button>
-              <span className="flex-1 text-center text-2xl font-bold tabular-nums text-gold">{quranPages}</span>
-              <button onClick={() => setQuranPages(quranPages + 1)}
-                className="h-9 w-9 rounded-xl border border-white/10 bg-white/5 text-lg font-bold text-foreground">+</button>
-            </div>
-          </div>
-
-          <button
-            onClick={() => setExercised(!exercised)}
-            className={`w-full rounded-xl border py-3 font-semibold transition-all
-              ${exercised
-                ? 'border-emerald-500/50 bg-emerald-500/10 text-emerald-400'
-                : 'border-white/10 bg-white/5 text-muted-foreground'}`}
-          >
-            {exercised ? '✅ Exercised today' : '🏃 Mark exercise done'}
-          </button>
-        </div>
-      </section>
-
-      {/* Mood */}
-      <section className="nafs-card p-5">
-        <p className="section-header mb-4">😊 Mood</p>
-        <div className="flex items-center gap-3">
-          <span className="text-3xl">{getMoodEmoji(mood)}</span>
-          <input type="range" min={1} max={10} value={mood}
-            onChange={(e) => setMood(Number(e.target.value))} className="flex-1" />
-          <span className="w-6 text-right font-bold text-gold tabular-nums">{mood}</span>
-        </div>
-      </section>
-
-      {/* Photo proof */}
-      <section className="nafs-card p-5">
-        <p className="section-header mb-4">📸 Photo proof</p>
-        <p className="mb-3 text-xs text-muted-foreground">
-          Attach a photo of your work — code on screen, book page, prayer rug.
-          The act of taking the photo forces honesty.
-        </p>
-        <div className="flex flex-wrap gap-2 mb-3">
-          {photoUrls.map((url, i) => (
-            <div key={i} className="relative">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={url} alt={`Proof ${i + 1}`} className="h-20 w-20 rounded-xl object-cover" />
-              <button
-                onClick={() => setPhotoUrls((prev) => prev.filter((_, j) => j !== i))}
-                className="absolute -right-1 -top-1 h-5 w-5 rounded-full bg-red-500 text-xs text-white flex items-center justify-center"
-              >✕</button>
-            </div>
-          ))}
-        </div>
-        <button
-          onClick={() => fileRef.current?.click()}
-          disabled={uploading}
-          className="flex items-center gap-2 rounded-xl border border-dashed border-white/20
-                     bg-white/5 px-4 py-3 text-sm text-muted-foreground
-                     hover:border-primary/50 hover:bg-white/10 transition-all"
-        >
-          <Camera size={18} />
-          {uploading ? 'Uploading…' : 'Add photo proof'}
-        </button>
-        <input ref={fileRef} type="file" accept="image/*" multiple onChange={handlePhotoUpload} className="hidden" />
-      </section>
-
-      {/* Reflection */}
-      <section className="nafs-card p-5">
-        <p className="section-header mb-4">✍️ Reflection</p>
-        <textarea
-          value={reflection}
-          onChange={(e) => setReflection(e.target.value)}
-          placeholder="What happened today? What would you tell your future self?"
-          rows={4}
-          className="log-input resize-none"
-        />
-      </section>
+        {/* Reflection */}
+        <section className="nafs-card p-5 md:col-span-2" aria-labelledby="log-reflection">
+          <h2 id="log-reflection" className="section-header mb-3 flex items-center gap-2">
+            <PenLine size={14} aria-hidden className="text-gold" /> Reflection
+          </h2>
+          <textarea
+            value={reflection}
+            onChange={(e) => setReflection(e.target.value)}
+            placeholder="What happened today? What would you tell your future self?"
+            aria-labelledby="log-reflection"
+            rows={4}
+            className="log-input"
+          />
+        </section>
+      </div>
 
       {/* Save button */}
-      <div className="pb-8">
-        <button
-          onClick={handleSave}
-          disabled={saving}
-          className="w-full rounded-2xl bg-gradient-to-r from-primary to-teal-light py-5
-                     font-bold text-lg text-white shadow-lg glow-teal
-                     transition-all hover:opacity-90 disabled:opacity-50 active:scale-95"
-        >
-          {saving ? 'Saving your day…' : 'Save log & get verdict'}
-        </button>
-      </div>
+      <button
+        type="button"
+        onClick={handleSave}
+        disabled={saving}
+        aria-busy={saving}
+        className="btn btn-gold btn-lg btn-block md:mx-auto md:max-w-sm"
+      >
+        {saving && <Loader2 size={18} className="animate-spin" aria-hidden />}
+        {saving ? 'Saving your day…' : 'Save log & get verdict'}
+      </button>
     </div>
   )
 }

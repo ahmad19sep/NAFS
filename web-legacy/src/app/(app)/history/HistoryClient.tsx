@@ -1,9 +1,13 @@
 'use client'
 
-import { useMemo, useState, useEffect } from 'react'
+import { useMemo, useState, useEffect, useCallback } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
-import { ChevronLeft, Printer } from 'lucide-react'
+import {
+  Printer, Sparkles, Repeat, Moon, Target, HeartPulse, ListChecks, ChevronRight, Check, X,
+  type LucideIcon,
+} from 'lucide-react'
+import PageHeader from '@/components/ui/PageHeader'
 import { cn } from '@/lib/utils'
 import HistoryGraph from '@/components/HistoryGraph'
 import DayDetailPanel from '@/components/DayDetailPanel'
@@ -31,13 +35,13 @@ interface Props {
 
 type FeatureKey = 'overall' | 'habits' | 'deen' | 'challenges' | 'health' | 'tasks'
 
-const FEATURES: { key: FeatureKey; label: string; emoji: string; accent: 'gold' | 'teal' | 'emerald' | 'pink' | 'red' | undefined }[] = [
-  { key: 'overall',    label: 'Overall',    emoji: '✨', accent: undefined },
-  { key: 'habits',     label: 'Habits',     emoji: '🔄', accent: 'teal' },
-  { key: 'deen',       label: 'Deen',       emoji: '🕌', accent: 'gold' },
-  { key: 'challenges', label: 'Challenges', emoji: '🎯', accent: 'pink' },
-  { key: 'health',     label: 'Health',     emoji: '❤️', accent: 'red' },
-  { key: 'tasks',      label: 'Tasks',      emoji: '✅', accent: 'emerald' },
+const FEATURES: { key: FeatureKey; label: string; Icon: LucideIcon; accent: 'gold' | 'teal' | 'emerald' | 'pink' | 'red' | undefined }[] = [
+  { key: 'overall',    label: 'Overall',    Icon: Sparkles,   accent: undefined },
+  { key: 'habits',     label: 'Habits',     Icon: Repeat,     accent: 'teal' },
+  { key: 'deen',       label: 'Deen',       Icon: Moon,       accent: 'gold' },
+  { key: 'challenges', label: 'Challenges', Icon: Target,     accent: 'pink' },
+  { key: 'health',     label: 'Health',     Icon: HeartPulse, accent: 'red' },
+  { key: 'tasks',      label: 'Tasks',      Icon: ListChecks, accent: 'emerald' },
 ]
 
 const VALID_TABS: FeatureKey[] = ['overall', 'habits', 'deen', 'challenges', 'health', 'tasks']
@@ -106,21 +110,40 @@ export default function HistoryPageClient({
 
   function selectTab(t: FeatureKey) { setTab(t); setSelectedDate(null) }
   function selectPeriod(p: TaskType) { setTaskPeriod(p); setSelectedDate(null) }
+  const closeDetail = useCallback(() => setSelectedDate(null), [])
 
   // Stats
-  const valid = days.filter((d) => d.max > 0)
-  const avg = valid.length > 0 ? Math.round(valid.reduce((s, d) => s + d.pct, 0) / valid.length) : 0
-  const best = valid.length > 0 ? Math.max(...valid.map((d) => d.pct)) : 0
-  const perfectDays = valid.filter((d) => d.pct === 100).length
-
-  const goodStreak = (() => {
+  const { valid, avg, best, perfectDays, goodStreak } = useMemo(() => {
+    const valid = days.filter((d) => d.max > 0)
     let cur = 0
     for (let i = days.length - 1; i >= 0; i--) {
       const d = days[i]; if (d.max === 0) continue
       if (d.pct >= 50) cur++; else break
     }
-    return cur
-  })()
+    return {
+      valid,
+      avg: valid.length > 0 ? Math.round(valid.reduce((s, d) => s + d.pct, 0) / valid.length) : 0,
+      best: valid.length > 0 ? Math.max(...valid.map((d) => d.pct)) : 0,
+      perfectDays: valid.filter((d) => d.pct === 100).length,
+      goodStreak: cur,
+    }
+  }, [days])
+
+  // Per-feature 30-day summaries for the overall tab
+  const featureSummaries = useMemo(() => {
+    const map: Record<string, DayScore[]> = {
+      habits: habitsHistory, deen: deenHistory, challenges: challengesHistory,
+      health: healthHistory, tasks: dailyTasksHist,
+    }
+    return FEATURES.filter((f) => f.key !== 'overall' && (deenEnabled || f.key !== 'deen')).map((f) => {
+      const d = map[f.key]
+      const v = d.filter((x) => x.max > 0)
+      return {
+        ...f, days: d, tracked: v.length,
+        avg: v.length > 0 ? Math.round(v.reduce((s, x) => s + x.pct, 0) / v.length) : 0,
+      }
+    })
+  }, [habitsHistory, deenHistory, challengesHistory, healthHistory, dailyTasksHist, deenEnabled])
 
   const headTitle = (() => {
     const f = FEATURES.find((x) => x.key === tab)!.label
@@ -137,49 +160,36 @@ export default function HistoryPageClient({
     : today
 
   return (
-    <div className="mx-auto max-w-md px-4 space-y-5 pb-8">
-      {/* Header */}
-      <div className="pt-3 flex items-center gap-3">
-        <Link href="/dashboard"
-          className="h-9 w-9 rounded-xl border border-white/10 bg-white/5 flex items-center justify-center hover:bg-white/10 transition-colors">
-          <ChevronLeft size={16} className="text-muted-foreground" />
-        </Link>
-        <div className="flex-1">
-          <p className="text-xs text-muted-foreground">Trends</p>
-          <h1 className="text-2xl font-bold text-foreground">History</h1>
-        </div>
-        <Link href="/reports"
-          className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3 py-2 text-xs font-semibold text-gold transition-colors hover:bg-white/10">
-          <Printer size={14} /> Report
-        </Link>
-      </div>
+    <div className="page-shell page-stack">
+      <PageHeader
+        title="History"
+        subtitle="Trends"
+        backHref="/dashboard"
+        actions={
+          <Link href="/reports" className="btn btn-secondary btn-sm text-gold">
+            <Printer size={14} aria-hidden /> Report
+          </Link>
+        }
+      />
 
       {/* Feature tabs */}
-      <div className="-mx-4 px-4 overflow-x-auto scrollbar-hide">
-        <div className="flex gap-1.5 min-w-max">
-          {features.map((f) => (
-            <button key={f.key} onClick={() => selectTab(f.key)}
-              className={cn('rounded-xl border px-3.5 py-2 text-sm font-semibold transition-all whitespace-nowrap flex items-center gap-1.5',
-                tab === f.key
-                  ? 'border-gold/50 bg-gold/10 text-gold'
-                  : 'border-white/10 bg-white/5 text-muted-foreground hover:border-white/20'
-              )}>
-              <span>{f.emoji}</span>{f.label}
-            </button>
-          ))}
-        </div>
+      <div className="scroll-x -mx-4 flex gap-2 px-4 md:mx-0 md:flex-wrap md:px-0" role="tablist" aria-label="Feature">
+        {features.map((f) => (
+          <button key={f.key} type="button" role="tab" aria-selected={tab === f.key}
+            onClick={() => selectTab(f.key)}
+            className="chip min-h-[44px] px-4 text-sm">
+            <f.Icon size={15} aria-hidden />{f.label}
+          </button>
+        ))}
       </div>
 
       {/* Task period sub-toggle */}
       {tab === 'tasks' && (
-        <div className="grid grid-cols-3 gap-2">
+        <div className="segmented" role="tablist" aria-label="Task period">
           {(['daily', 'weekly', 'monthly'] as TaskType[]).map((p) => (
-            <button key={p} onClick={() => selectPeriod(p)}
-              className={cn('rounded-lg border py-2 text-xs font-semibold transition-all capitalize',
-                taskPeriod === p
-                  ? 'border-emerald-400/50 bg-emerald-500/10 text-emerald-300'
-                  : 'border-white/10 bg-white/5 text-muted-foreground hover:border-white/20'
-              )}>
+            <button key={p} type="button" role="tab" aria-selected={taskPeriod === p}
+              onClick={() => selectPeriod(p)}
+              className="segmented-item min-h-[40px] capitalize">
               {p}
             </button>
           ))}
@@ -187,73 +197,76 @@ export default function HistoryPageClient({
       )}
 
       {/* Stat tiles */}
-      <div className="grid grid-cols-4 gap-2">
+      <div className="grid grid-cols-2 gap-3 min-[420px]:grid-cols-4">
         <StatTile label="Avg" value={`${avg}%`} tone="gold" />
         <StatTile label="Best" value={`${best}%`} tone="emerald" />
         <StatTile label="Perfect" value={`${perfectDays}`} tone="emerald" />
         <StatTile label="Streak" value={`${goodStreak}`} tone="orange" />
       </div>
 
-      {/* Graph */}
-      <HistoryGraph
-        days={days}
-        selectedDate={selectedDate}
-        onSelect={setSelectedDate}
-        today={todayAnchor}
-        title={headTitle}
-        accent={tab === 'tasks' ? 'emerald' : FEATURES.find((f) => f.key === tab)!.accent}
-      />
+      <div className="grid grid-cols-1 gap-4 md:gap-5 lg:grid-cols-5">
+        <div className={cn('flex min-w-0 flex-col gap-4 md:gap-5', tab === 'overall' ? 'lg:col-span-3' : 'lg:col-span-5')}>
+          {/* Graph */}
+          <HistoryGraph
+            days={days}
+            selectedDate={selectedDate}
+            onSelect={setSelectedDate}
+            today={todayAnchor}
+            title={headTitle}
+            accent={tab === 'tasks' ? 'emerald' : FEATURES.find((f) => f.key === tab)!.accent}
+          />
 
-      {selected && (
-        <DayDetailPanel
-          selected={selected}
-          prevPct={delta?.prevPct}
-          today={todayAnchor}
-          onClose={() => setSelectedDate(null)}
-        >
-          {tab === 'overall' ? (
-            <div className="space-y-1.5 text-xs">
-              {deenEnabled && <BreakdownRow emoji="🕌" label="Deen" data={deenHistory.find((d) => d.date === selected.date)} />}
-              <BreakdownRow emoji="✅" label="Tasks"      data={dailyTasksHist.find((d) => d.date === selected.date)} />
-              <BreakdownRow emoji="🔄" label="Habits"     data={habitsHistory.find((d) => d.date === selected.date)} />
-              <BreakdownRow emoji="🎯" label="Challenges" data={challengesHistory.find((d) => d.date === selected.date)} />
-              <BreakdownRow emoji="❤️" label="Health"     data={healthHistory.find((d) => d.date === selected.date)} />
-            </div>
-          ) : tab === 'tasks' ? (
-            <TasksDayDetail date={selected.date} tasks={
-              taskPeriod === 'daily' ? dailyTasks
-              : taskPeriod === 'weekly' ? weeklyTasks
-              : monthlyTasks
-            } />
+          {valid.length === 0 && (
+            <p className="px-1 text-sm leading-relaxed text-muted-foreground">
+              Nothing recorded here yet. Log something and it shows up in this chart.
+            </p>
+          )}
+
+          {selected ? (
+            <DayDetailPanel
+              selected={selected}
+              prevPct={delta?.prevPct}
+              today={todayAnchor}
+              onClose={closeDetail}
+            >
+              {tab === 'overall' ? (
+                <div className="space-y-2.5">
+                  {deenEnabled && <BreakdownRow Icon={Moon} label="Deen" data={deenHistory.find((d) => d.date === selected.date)} />}
+                  <BreakdownRow Icon={ListChecks} label="Tasks"      data={dailyTasksHist.find((d) => d.date === selected.date)} />
+                  <BreakdownRow Icon={Repeat}     label="Habits"     data={habitsHistory.find((d) => d.date === selected.date)} />
+                  <BreakdownRow Icon={Target}     label="Challenges" data={challengesHistory.find((d) => d.date === selected.date)} />
+                  <BreakdownRow Icon={HeartPulse} label="Health"     data={healthHistory.find((d) => d.date === selected.date)} />
+                </div>
+              ) : tab === 'tasks' ? (
+                <TasksDayDetail date={selected.date} tasks={
+                  taskPeriod === 'daily' ? dailyTasks
+                  : taskPeriod === 'weekly' ? weeklyTasks
+                  : monthlyTasks
+                } />
+              ) : null}
+            </DayDetailPanel>
+          ) : valid.length > 0 ? (
+            <p className="px-1 text-xs text-muted-foreground">Tap a bar to see that day in detail.</p>
           ) : null}
-        </DayDetailPanel>
-      )}
+        </div>
 
-      {/* Per-feature mini summary (only on overall tab) */}
-      {tab === 'overall' && (
-        <div>
-          <p className="section-header mb-3">By feature</p>
-          <div className="space-y-2">
-            {features.filter((f) => f.key !== 'overall').map((f) => {
-              const d = ({
-                habits: habitsHistory, deen: deenHistory, challenges: challengesHistory,
-                health: healthHistory, tasks: dailyTasksHist,
-              } as Record<string, DayScore[]>)[f.key]
-              const v = d.filter((x) => x.max > 0)
-              const fAvg = v.length > 0 ? Math.round(v.reduce((s, x) => s + x.pct, 0) / v.length) : 0
-              return (
-                <button key={f.key} onClick={() => selectTab(f.key)}
-                  className="w-full nafs-card p-3 flex items-center gap-3 hover:bg-white/8 transition-all active:scale-[0.99] text-left">
-                  <div className="h-9 w-9 rounded-xl bg-white/8 flex items-center justify-center text-base">{f.emoji}</div>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-semibold text-foreground">{f.label}</p>
-                    <p className="text-[10px] text-muted-foreground">avg {fAvg}% · {v.length} days tracked</p>
+        {/* Per-feature mini summary (only on overall tab) */}
+        {tab === 'overall' && (
+          <section className="min-w-0 lg:col-span-2">
+            <div className="section-row"><h2 className="section-header">By feature</h2></div>
+            <div className="nafs-card list-group">
+              {featureSummaries.map((f) => (
+                <button key={f.key} type="button" onClick={() => selectTab(f.key)} className="list-row">
+                  <span className="icon-tile"><f.Icon size={18} aria-hidden /></span>
+                  <div className="min-w-0 flex-1">
+                    <p className="list-row-title">{f.label}</p>
+                    <p className="list-row-sub tabular-nums">avg {f.avg}% · {f.tracked} days tracked</p>
                   </div>
-                  <div className="flex items-end gap-[2px] h-7 w-20">
-                    {d.map((day, i) => (
+                  <div className="flex h-7 w-20 flex-shrink-0 items-end gap-[2px]" aria-hidden>
+                    {f.days.map((day, i) => (
                       <div key={i}
                         className={cn('flex-1 rounded-sm',
-                          day.pct === 0 ? 'bg-white/8'
+                          day.pct === 0 ? 'bg-white/10'
                           : day.pct < 50 ? 'bg-orange-500/60'
                           : day.pct < 75 ? 'bg-gold/70'
                           : 'bg-emerald-400'
@@ -261,12 +274,13 @@ export default function HistoryPageClient({
                         style={{ height: `${day.pct === 0 ? 2 : Math.max(4, (day.pct / 100) * 26)}px` }} />
                     ))}
                   </div>
+                  <ChevronRight size={16} className="flex-shrink-0 text-muted-foreground" aria-hidden />
                 </button>
-              )
-            })}
-          </div>
-        </div>
-      )}
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
     </div>
   )
 }
@@ -274,29 +288,29 @@ export default function HistoryPageClient({
 function StatTile({ label, value, tone }: { label: string; value: string; tone: 'gold' | 'emerald' | 'orange' }) {
   const colors = { gold: 'text-gold', emerald: 'text-emerald-400', orange: 'text-orange-400' }
   return (
-    <div className="rounded-xl border border-white/10 bg-white/5 p-2.5 text-center">
-      <p className={cn('text-lg font-bold tabular-nums leading-tight', colors[tone])}>{value}</p>
-      <p className="text-[10px] uppercase tracking-wider text-muted-foreground">{label}</p>
+    <div className="stat-tile">
+      <span className={cn('stat-value', colors[tone])}>{value}</span>
+      <span className="stat-label">{label}</span>
     </div>
   )
 }
 
-function BreakdownRow({ emoji, label, data }: {
-  emoji: string; label: string; data?: { pct: number; earned: number; max: number }
+function BreakdownRow({ Icon, label, data }: {
+  Icon: LucideIcon; label: string; data?: { pct: number; earned: number; max: number }
 }) {
   return (
-    <div className="flex items-center gap-2 text-xs">
-      <span className="text-sm w-5">{emoji}</span>
-      <span className="flex-1 text-foreground">{label}</span>
+    <div className="flex items-center gap-2.5 text-sm">
+      <Icon size={15} className="flex-shrink-0 text-muted-foreground" aria-hidden />
+      <span className="min-w-0 flex-1 truncate text-foreground">{label}</span>
       {data && data.max > 0 ? (
         <>
-          <span className="tabular-nums text-muted-foreground">{data.earned}/{data.max}</span>
-          <span className={cn('tabular-nums font-semibold w-10 text-right',
+          <span className="text-xs tabular-nums text-muted-foreground">{data.earned}/{data.max}</span>
+          <span className={cn('w-11 text-right font-semibold tabular-nums',
             data.pct >= 75 ? 'text-emerald-400' : data.pct >= 50 ? 'text-gold' : data.pct > 0 ? 'text-orange-400' : 'text-muted-foreground'
           )}>{data.pct}%</span>
         </>
       ) : (
-        <span className="text-muted-foreground/50 text-[10px]">no data</span>
+        <span className="text-xs text-muted-foreground">no data</span>
       )}
     </div>
   )
@@ -305,20 +319,23 @@ function BreakdownRow({ emoji, label, data }: {
 function TasksDayDetail({ date, tasks }: { date: string; tasks: Task[] }) {
   const inPeriod = tasks.filter((t) => t.period_date === date)
   if (inPeriod.length === 0)
-    return <p className="text-xs text-muted-foreground italic">No tasks for this period.</p>
+    return <p className="text-sm text-muted-foreground">No tasks for this period.</p>
   return (
-    <div className="space-y-1.5 text-xs">
+    <div className="space-y-2.5 text-sm">
       {inPeriod.map((t) => (
-        <div key={t.id} className="flex items-center gap-2">
-          <span className={cn('h-2 w-2 rounded-full',
+        <div key={t.id} className="flex items-center gap-2.5">
+          <span className={cn('h-2 w-2 flex-shrink-0 rounded-full',
             t.priority === 'high' ? 'bg-red-500' : t.priority === 'medium' ? 'bg-gold' : 'bg-white/30'
           )} />
-          <span className={cn('flex-1 truncate',
+          <span className={cn('min-w-0 flex-1 truncate',
             t.status === 'completed' ? 'text-emerald-400 line-through' : 'text-foreground'
           )}>{t.title}</span>
-          <span className={cn('text-[10px]',
+          <span className={cn('inline-flex flex-shrink-0 items-center gap-1 text-xs',
             t.status === 'completed' ? 'text-emerald-400' : 'text-red-400'
-          )}>{t.status === 'completed' ? '✓ done' : '✗ missed'}</span>
+          )}>
+            {t.status === 'completed' ? <Check size={12} aria-hidden /> : <X size={12} aria-hidden />}
+            {t.status === 'completed' ? 'done' : 'missed'}
+          </span>
         </div>
       ))}
     </div>

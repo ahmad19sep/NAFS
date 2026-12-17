@@ -70,20 +70,31 @@ const sections: { title: string; body: string[] }[] = [
 
 export default function PrivacyPage() {
   return (
-    <main className="mx-auto max-w-2xl px-6 py-14 space-y-10">
-      <header className="space-y-3">
-        <p className="section-header">NAFS</p>
-        <h1 className="text-3xl font-semibold text-foreground">Privacy policy</h1>
-        <p className="text-sm text-muted-foreground">Last updated {UPDATED}</p>
+    <main className="page-shell-narrow pb-[calc(var(--safe-bottom)+3rem)] pt-[calc(var(--safe-top)+2rem)] md:pt-14">
+      <header className="mb-8 border-b border-white/[0.08] pb-6">
+        <p className="section-header text-gold">NAFS</p>
+        <h1 className="mt-2 text-[28px] font-semibold leading-tight text-foreground md:text-4xl">Privacy policy</h1>
+        <p className="mt-2 text-sm text-muted-foreground">Last updated {UPDATED}</p>
       </header>
-      {sections.map((section) => (
-        <section key={section.title} className="space-y-3">
-          <h2 className="text-lg font-semibold text-foreground">{section.title}</h2>
-          {section.body.map((paragraph) => (
-            <p key={paragraph} className="text-sm leading-relaxed text-muted-foreground">{paragraph}</p>
-          ))}
-        </section>
-      ))}
+      <div className="space-y-8">
+        {sections.map((section) => (
+          <section key={section.title}>
+            <h2 className="text-lg font-semibold leading-snug text-foreground">{section.title}</h2>
+            {section.body.length === 1 ? (
+              <p className="mt-2 text-[15px] leading-relaxed text-muted-foreground">{section.body[0]}</p>
+            ) : (
+              <ul className="mt-3 space-y-2.5">
+                {section.body.map((paragraph) => (
+                  <li key={paragraph} className="flex gap-3 text-[15px] leading-relaxed text-muted-foreground">
+                    <span aria-hidden className="mt-[0.65em] h-1 w-1 flex-shrink-0 rounded-full bg-gold/70" />
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{paragraph}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+        ))}
+      </div>
     </main>
   )
 }

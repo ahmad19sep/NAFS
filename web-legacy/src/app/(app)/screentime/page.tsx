@@ -2,10 +2,13 @@
 
 export const dynamic = 'force-dynamic'
 
-import { useState, useRef, useEffect } from 'react'
+import { useState, useRef, useEffect, useMemo } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { Upload, TrendingUp, TrendingDown, Pencil, Plus, X } from 'lucide-react'
+import { Upload, TrendingUp, TrendingDown, Pencil, Plus, X, Smartphone, Zap } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import PageHeader from '@/components/ui/PageHeader'
+import EmptyState from '@/components/ui/EmptyState'
+import { Skeleton, SkeletonList } from '@/components/ui/Skeleton'
 
 interface AppUsage { app: string; minutes: number; category: string }
 interface Log { id: string; date: string; total_mins: number; apps: AppUsage[]; screenshot_url: string | null; ai_summary: string | null }
@@ -19,6 +22,10 @@ const CAT_COLORS: Record<string, string> = {
 function fmtTime(mins: number) {
   if (!mins) return '—'
   return mins < 60 ? `${mins}m` : `${Math.floor(mins / 60)}h ${mins % 60}m`
+}
+
+function topApps(apps: AppUsage[], n: number) {
+  return [...apps].sort((a, b) => b.minutes - a.minutes).slice(0, n)
 }
 
 export default function ScreentimePage() {
@@ -40,6 +47,7 @@ export default function ScreentimePage() {
 
   const today = new Date().toISOString().split('T')[0]
 
+  // eslint-disable-next-line react-hooks/exhaustive-deps
   useEffect(() => { load() }, [])
 
   async function load() {
@@ -140,230 +148,266 @@ export default function ScreentimePage() {
   }
 
   const todayLog = logs.find((l) => l.date === today)
-  const displayLog = selectedLog ?? todayLog
+  const todayTopApps = useMemo(() => topApps(todayLog?.apps ?? [], 6), [todayLog])
+
+  // History rows are derived once per load, not on every keystroke in the form
+  const historyRows = useMemo(() => logs.map((log, i) => {
+    const prev = logs[i + 1]
+    return {
+      log,
+      diff: prev?.total_mins ? log.total_mins - prev.total_mins : 0,
+      label: new Date(log.date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }),
+      apps: topApps(log.apps ?? [], 3).map((a) => a.app).join(' · '),
+    }
+  }), [logs])
+
+  const dateLabel = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })
 
   if (loading) return (
-    <div className="flex items-center justify-center min-h-[60vh]">
-      <div className="h-8 w-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
+    <div className="page-shell page-stack" aria-busy="true" aria-label="Loading screen time">
+      <PageHeader title="Screen Time" subtitle={"\u00A0"} />
+      <div className="grid gap-4 md:grid-cols-2 md:items-start md:gap-5">
+        <div className="page-stack">
+          <Skeleton className="h-[60px] w-full rounded-2xl" />
+          <Skeleton className="h-[88px] w-full rounded-2xl" />
+          <Skeleton className="h-40 w-full rounded-2xl" />
+        </div>
+        <div>
+          <div className="section-row"><Skeleton className="h-3 w-16" /></div>
+          <SkeletonList rows={4} />
+        </div>
+      </div>
     </div>
   )
 
   return (
-    <div className="mx-auto max-w-md px-4 space-y-5">
-      <div className="pt-3">
-        <h1 className="text-2xl font-bold text-foreground">Screen Time</h1>
-        <p className="text-sm text-muted-foreground">
-          {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
-        </p>
-      </div>
+    <div className="page-shell page-stack">
+      <PageHeader title="Screen Time" subtitle={dateLabel} />
 
-      {/* Attaching a screenshot is optional — the numbers below are the data */}
-      <button onClick={() => fileRef.current?.click()} disabled={saving}
-        className="flex w-full items-center gap-3 rounded-xl border border-white/10 bg-white/5 px-4 py-3
-                   text-left transition-all hover:bg-white/10 active:scale-95 disabled:opacity-60">
-        {saving
-          ? <div className="h-4 w-4 rounded-full border-2 border-primary border-t-transparent animate-spin" />
-          : <Upload size={16} className="text-muted-foreground flex-shrink-0" />}
-        <div className="min-w-0">
-          <p className="text-sm font-medium text-foreground">
-            {saving ? 'Saving…' : todayLog?.screenshot_url ? 'Replace screenshot' : 'Attach screenshot'}
-          </p>
-          <p className="text-[11px] text-muted-foreground">optional · kept as your visual record</p>
-        </div>
-      </button>
-      {/*
-        Explicit MIME types rather than image/* — the Android WebView in the
-        Capacitor shell jumps straight to the camera for the wildcard, which
-        makes picking an existing screenshot impossible. Listing the types
-        sends it to the gallery/files picker instead.
-      */}
-      <input ref={fileRef} type="file"
-        accept="image/png,image/jpeg,image/jpg,image/webp,image/heic"
-        onChange={handleUpload} className="hidden" />
-
-      {notice && (
-        <div className="rounded-xl border border-gold/30 bg-gold/10 p-3 text-xs text-gold">
-          {notice}
-        </div>
-      )}
-
-      {/* Manual entry */}
-      {!showManual ? (
-        <button onClick={() => setShowManual(true)}
-          className="flex w-full items-center gap-4 rounded-2xl border-2 border-dashed
-                     border-primary/40 bg-primary/5 p-5 transition-all
-                     hover:border-primary hover:bg-primary/10 active:scale-95">
-          <div className="flex h-12 w-12 flex-shrink-0 items-center justify-center rounded-xl bg-primary/20">
-            <Pencil size={20} className="text-primary" />
-          </div>
-          <div className="text-left">
-            <p className="font-semibold text-foreground">
-              {todayLog?.total_mins ? "Update today's screen time" : "Add today's screen time"}
-            </p>
-            <p className="text-xs text-muted-foreground mt-0.5">
-              Total plus your top apps — the coach gives a verdict
-            </p>
-          </div>
-        </button>
-      ) : (
-        <div className="nafs-card p-4 space-y-3">
-          <div className="flex items-center justify-between">
-            <p className="text-sm font-semibold text-foreground">Today&apos;s screen time</p>
-            <button onClick={() => { setShowManual(false); setNotice(null) }}
-              className="text-muted-foreground/60 hover:text-foreground">
-              <X size={14} />
-            </button>
-          </div>
-
-          <div>
-            <label className="section-header mb-1.5 block">Total time</label>
-            <div className="flex items-center gap-2">
-              <input type="number" inputMode="numeric" min="0" max="24"
-                value={manualHours} onChange={(e) => setManualHours(e.target.value)}
-                placeholder="4" className="log-input flex-1 text-center text-lg font-semibold" />
-              <span className="text-xs text-muted-foreground w-8">hrs</span>
-              <input type="number" inputMode="numeric" min="0" max="59"
-                value={manualMins} onChange={(e) => setManualMins(e.target.value)}
-                placeholder="30" className="log-input flex-1 text-center text-lg font-semibold" />
-              <span className="text-xs text-muted-foreground w-8">min</span>
-            </div>
-          </div>
-
-          <div>
-            <label className="section-header mb-1.5 block">Top apps</label>
-            <div className="space-y-2">
-              {manualApps.map((row, i) => (
-                <div key={i} className="flex items-center gap-2">
-                  <input value={row.app}
-                    onChange={(e) => setManualApps((prev) =>
-                      prev.map((r, j) => (j === i ? { ...r, app: e.target.value } : r)))}
-                    placeholder="WhatsApp" className="log-input flex-[2] text-sm" />
-                  <input type="number" inputMode="numeric" min="0" value={row.minutes}
-                    onChange={(e) => setManualApps((prev) =>
-                      prev.map((r, j) => (j === i ? { ...r, minutes: e.target.value } : r)))}
-                    placeholder="45" className="log-input w-20 text-center text-sm" />
-                  <span className="text-xs text-muted-foreground w-6">m</span>
-                  {manualApps.length > 1 && (
-                    <button onClick={() => setManualApps((prev) => prev.filter((_, j) => j !== i))}
-                      aria-label="Remove app"
-                      className="h-7 w-7 rounded-lg flex items-center justify-center text-muted-foreground/40 hover:text-red-400 hover:bg-red-500/10 transition-colors">
-                      <X size={11} />
-                    </button>
-                  )}
-                </div>
-              ))}
-            </div>
-            <button onClick={() => setManualApps((prev) => [...prev, { app: '', minutes: '' }])}
-              className="mt-2 flex w-full items-center justify-center gap-1 rounded-lg border border-dashed
-                         border-white/15 py-2 text-[11px] font-semibold text-muted-foreground
-                         hover:text-foreground hover:border-white/30 transition-all active:scale-95">
-              <Plus size={11} /> Add app
-            </button>
-          </div>
-
-          <button onClick={saveManual} disabled={saving}
-            className="w-full rounded-xl bg-primary py-3 text-sm font-semibold text-white
-                       hover:bg-teal-light transition-all disabled:opacity-40 active:scale-95">
-            {saving ? 'Saving…' : 'Save screen time'}
+      <div className="grid gap-4 md:grid-cols-2 md:items-start md:gap-5">
+        {/* ---------- Today ---------- */}
+        <div className="page-stack min-w-0">
+          {/* Attaching a screenshot is optional — the numbers below are the data */}
+          <button type="button" onClick={() => fileRef.current?.click()} disabled={saving}
+            aria-busy={saving}
+            className="nafs-card nafs-card-interactive flex w-full items-center gap-3 px-4 py-3 text-left disabled:opacity-60">
+            <span className="icon-tile" aria-hidden>
+              <Upload size={18} className={saving ? 'animate-pulse' : undefined} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="list-row-title block">
+                {saving ? 'Saving…' : todayLog?.screenshot_url ? 'Replace screenshot' : 'Attach screenshot'}
+              </span>
+              <span className="list-row-sub block">optional · kept as your visual record</span>
+            </span>
           </button>
-        </div>
-      )}
+          {/*
+            Explicit MIME types rather than image/* — the Android WebView in the
+            Capacitor shell jumps straight to the camera for the wildcard, which
+            makes picking an existing screenshot impossible. Listing the types
+            sends it to the gallery/files picker instead.
+          */}
+          <input ref={fileRef} type="file"
+            accept="image/png,image/jpeg,image/jpg,image/webp,image/heic"
+            onChange={handleUpload} className="hidden" tabIndex={-1} aria-hidden />
 
-      {/* Today's screenshot */}
-      {todayLog?.screenshot_url && (
-        <div className="nafs-card overflow-hidden">
-          <div className="px-4 pt-4 pb-2 flex items-center justify-between">
-            <p className="font-semibold text-foreground text-sm">Today&apos;s upload</p>
-            {todayLog.total_mins > 0 && (
-              <p className="text-lg font-bold text-foreground tabular-nums">{fmtTime(todayLog.total_mins)}</p>
-            )}
-          </div>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src={todayLog.screenshot_url} alt="Screen time" className="w-full object-contain max-h-96" />
-          {todayLog.ai_summary && (
-            <div className="p-4 border-t border-white/10">
-              <p className="text-xs font-semibold text-gold mb-1">⚡ AI verdict</p>
-              <p className="text-sm text-foreground leading-relaxed">{todayLog.ai_summary}</p>
-            </div>
+          {notice && (
+            <div className="notice notice-gold" role="status">{notice}</div>
           )}
-          {todayLog.apps.length > 0 && (
-            <div className="p-4 border-t border-white/10 space-y-2">
-              {[...todayLog.apps].sort((a, b) => b.minutes - a.minutes).slice(0, 6).map((app, i) => (
-                <div key={i} className="flex items-center gap-2">
-                  <span className="text-xs text-muted-foreground w-4">{i + 1}</span>
-                  <div className="flex-1">
-                    <div className="flex justify-between text-xs mb-0.5">
-                      <span className="text-foreground font-medium">{app.app}</span>
-                      <span className="text-muted-foreground">{fmtTime(app.minutes)}</span>
-                    </div>
-                    <div className="h-1.5 w-full rounded-full bg-white/10">
-                      <div className={cn('h-full rounded-full', CAT_COLORS[app.category] ?? 'bg-white/30')}
-                        style={{ width: `${Math.round((app.minutes / todayLog.total_mins) * 100)}%` }} />
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
 
-      {/* No data yet */}
-      {!todayLog && (
-        <div className="text-center py-10">
-          <p className="text-5xl">📱</p>
-          <p className="mt-3 font-semibold text-foreground">No upload yet today</p>
-          <p className="mt-1 text-sm text-muted-foreground">
-            Upload your screen time screenshot.<br />
-            It saves by date — one per day.
-          </p>
-        </div>
-      )}
+          {/* Manual entry */}
+          {!showManual ? (
+            <button type="button" onClick={() => setShowManual(true)}
+              className="nafs-card-gold nafs-card-interactive flex w-full items-center gap-4 p-4 text-left">
+              <span className="icon-tile icon-tile-gold h-12 w-12" aria-hidden>
+                <Pencil size={20} />
+              </span>
+              <span className="min-w-0 flex-1">
+                <span className="section-title block">
+                  {todayLog?.total_mins ? "Update today's screen time" : "Add today's screen time"}
+                </span>
+                <span className="mt-0.5 block text-[13px] leading-snug text-muted-foreground">
+                  Total plus your top apps — the coach gives a verdict
+                </span>
+              </span>
+            </button>
+          ) : (
+            <div className="nafs-card anim-fade space-y-4 p-4">
+              <div className="flex items-center justify-between gap-3">
+                <h2 className="section-title">Today&apos;s screen time</h2>
+                <button type="button" onClick={() => { setShowManual(false); setNotice(null) }}
+                  aria-label="Close" className="icon-btn -mr-2 -my-1">
+                  <X size={18} aria-hidden />
+                </button>
+              </div>
 
-      {/* History */}
-      {logs.length > 0 && (
-        <div className="space-y-2 pb-8">
-          <p className="section-header">History</p>
-          {logs.map((log, i) => {
-            const prev = logs[i + 1]
-            const diff = prev?.total_mins ? log.total_mins - prev.total_mins : 0
-            const isSelected = selectedLog?.date === log.date
-            return (
-              <button key={log.id} onClick={() => setSelectedLog(isSelected ? null : log)}
-                className={cn('w-full nafs-card p-4 flex items-center gap-3 text-left transition-all',
-                  isSelected && 'border-primary/40'
-                )}>
-                {log.screenshot_url && (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img src={log.screenshot_url} alt="" className="h-12 w-9 rounded-lg object-cover flex-shrink-0" />
-                )}
-                <div className="flex-1 min-w-0">
-                  <p className="text-sm font-semibold text-foreground">
-                    {new Date(log.date + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}
-                    {log.date === today && <span className="ml-2 text-xs text-gold">Today</span>}
-                  </p>
-                  {log.apps.length > 0 && (
-                    <p className="text-xs text-muted-foreground truncate">
-                      {[...log.apps].sort((a, b) => b.minutes - a.minutes).slice(0, 3).map((a) => a.app).join(' · ')}
-                    </p>
-                  )}
+              <fieldset>
+                <legend className="field-label">Total time</legend>
+                <div className="grid grid-cols-2 gap-3">
+                  <label className="flex items-center gap-2">
+                    <input type="number" inputMode="numeric" min="0" max="24"
+                      value={manualHours} onChange={(e) => setManualHours(e.target.value)}
+                      placeholder="4" aria-label="Hours"
+                      className="log-input min-w-0 flex-1 text-center text-lg font-semibold tabular-nums" />
+                    <span className="w-7 flex-shrink-0 text-[13px] text-muted-foreground">hrs</span>
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input type="number" inputMode="numeric" min="0" max="59"
+                      value={manualMins} onChange={(e) => setManualMins(e.target.value)}
+                      placeholder="30" aria-label="Minutes"
+                      className="log-input min-w-0 flex-1 text-center text-lg font-semibold tabular-nums" />
+                    <span className="w-7 flex-shrink-0 text-[13px] text-muted-foreground">min</span>
+                  </label>
                 </div>
-                <div className="text-right flex-shrink-0">
-                  {log.total_mins > 0 && <p className="font-bold tabular-nums text-foreground">{fmtTime(log.total_mins)}</p>}
-                  {diff !== 0 && log.total_mins > 0 && (
-                    <p className={cn('text-xs flex items-center justify-end gap-0.5 mt-0.5',
-                      diff > 0 ? 'text-red-400' : 'text-emerald-400'
-                    )}>
-                      {diff > 0 ? <TrendingUp size={10} /> : <TrendingDown size={10} />}
-                      {Math.abs(diff)}m
-                    </p>
-                  )}
+              </fieldset>
+
+              <fieldset>
+                <legend className="field-label">Top apps</legend>
+                <div className="space-y-2">
+                  {manualApps.map((row, i) => (
+                    <div key={i} className="flex items-center gap-2">
+                      <input value={row.app}
+                        onChange={(e) => setManualApps((prev) =>
+                          prev.map((r, j) => (j === i ? { ...r, app: e.target.value } : r)))}
+                        placeholder="WhatsApp" aria-label={`App ${i + 1} name`}
+                        autoCapitalize="words"
+                        className="log-input min-w-0 flex-1" />
+                      <input type="number" inputMode="numeric" min="0" value={row.minutes}
+                        onChange={(e) => setManualApps((prev) =>
+                          prev.map((r, j) => (j === i ? { ...r, minutes: e.target.value } : r)))}
+                        placeholder="45" aria-label={`App ${i + 1} minutes`}
+                        className="log-input w-[72px] flex-shrink-0 px-2 text-center tabular-nums" />
+                      <span className="flex-shrink-0 text-[13px] text-muted-foreground" aria-hidden>m</span>
+                      {manualApps.length > 1 && (
+                        <button type="button"
+                          onClick={() => setManualApps((prev) => prev.filter((_, j) => j !== i))}
+                          aria-label={`Remove app ${i + 1}`}
+                          className="icon-btn -mr-2 active:text-red-300">
+                          <X size={16} aria-hidden />
+                        </button>
+                      )}
+                    </div>
+                  ))}
                 </div>
+                <button type="button"
+                  onClick={() => setManualApps((prev) => [...prev, { app: '', minutes: '' }])}
+                  className="btn btn-ghost btn-block mt-2 border border-dashed border-white/15">
+                  <Plus size={16} aria-hidden /> Add app
+                </button>
+              </fieldset>
+
+              <button type="button" onClick={saveManual} disabled={saving} aria-busy={saving}
+                className="btn btn-gold btn-lg btn-block">
+                {saving ? 'Saving…' : 'Save screen time'}
               </button>
-            )
-          })}
+            </div>
+          )}
+
+          {/* Today's screenshot */}
+          {todayLog?.screenshot_url && (
+            <div className="nafs-card overflow-hidden">
+              <div className="flex items-center justify-between gap-3 px-4 pb-3 pt-4">
+                <h2 className="section-title">Today&apos;s upload</h2>
+                {todayLog.total_mins > 0 && (
+                  <p className="text-xl font-bold tabular-nums text-foreground">{fmtTime(todayLog.total_mins)}</p>
+                )}
+              </div>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={todayLog.screenshot_url} alt="Today's screen time screenshot"
+                loading="lazy" decoding="async"
+                className="max-h-96 w-full bg-black/20 object-contain" />
+              {todayLog.ai_summary && (
+                <div className="border-t border-white/10 p-4">
+                  <p className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-gold">
+                    <Zap size={13} aria-hidden /> AI verdict
+                  </p>
+                  <p className="text-sm leading-relaxed text-foreground">{todayLog.ai_summary}</p>
+                </div>
+              )}
+              {todayTopApps.length > 0 && (
+                <ol className="space-y-3 border-t border-white/10 p-4">
+                  {todayTopApps.map((app, i) => (
+                    <li key={i} className="flex items-center gap-3">
+                      <span className="w-4 flex-shrink-0 text-xs tabular-nums text-muted-foreground">{i + 1}</span>
+                      <div className="min-w-0 flex-1">
+                        <div className="mb-1 flex justify-between gap-3 text-[13px]">
+                          <span className="truncate font-medium text-foreground">{app.app}</span>
+                          <span className="flex-shrink-0 tabular-nums text-muted-foreground">{fmtTime(app.minutes)}</span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/10">
+                          <div className={cn('h-full rounded-full', CAT_COLORS[app.category] ?? 'bg-white/30')}
+                            style={{ width: `${Math.round((app.minutes / todayLog.total_mins) * 100)}%` }} />
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </div>
+          )}
+
+          {/* No data yet */}
+          {!todayLog && (
+            <EmptyState
+              icon={<Smartphone size={24} />}
+              title="No upload yet today"
+              description={<>Upload your screen time screenshot.<br />It saves by date — one per day.</>}
+            />
+          )}
         </div>
-      )}
+
+        {/* ---------- History ---------- */}
+        {logs.length > 0 && (
+          <section className="min-w-0" aria-labelledby="st-history">
+            <div className="section-row">
+              <h2 id="st-history" className="section-header">History</h2>
+              <span className="badge tabular-nums">{logs.length}</span>
+            </div>
+            <div className="nafs-card list-group">
+              {historyRows.map(({ log, diff, label, apps }) => {
+                const isSelected = selectedLog?.date === log.date
+                return (
+                  <button key={log.id} type="button" aria-pressed={isSelected}
+                    onClick={() => setSelectedLog(isSelected ? null : log)}
+                    className={cn('list-row', isSelected && 'bg-gold/[0.07]')}>
+                    {log.screenshot_url ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={log.screenshot_url} alt="" loading="lazy" decoding="async"
+                        width={36} height={48}
+                        className="h-12 w-9 flex-shrink-0 rounded-lg border border-white/10 object-cover" />
+                    ) : (
+                      <span className="flex h-12 w-9 flex-shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-muted-foreground" aria-hidden>
+                        <Smartphone size={16} />
+                      </span>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <p className="flex items-center gap-2">
+                        <span className="list-row-title">{label}</span>
+                        {log.date === today && <span className="badge badge-gold flex-shrink-0">Today</span>}
+                      </p>
+                      {apps && <p className="list-row-sub">{apps}</p>}
+                    </div>
+                    <div className="flex-shrink-0 text-right">
+                      {log.total_mins > 0 && (
+                        <p className="text-[15px] font-bold tabular-nums text-foreground">{fmtTime(log.total_mins)}</p>
+                      )}
+                      {diff !== 0 && log.total_mins > 0 && (
+                        <p className={cn('mt-0.5 flex items-center justify-end gap-0.5 text-xs tabular-nums',
+                          diff > 0 ? 'text-red-300' : 'text-emerald-300'
+                        )}>
+                          {diff > 0 ? <TrendingUp size={12} aria-hidden /> : <TrendingDown size={12} aria-hidden />}
+                          <span className="sr-only">{diff > 0 ? 'up' : 'down'}</span>
+                          {Math.abs(diff)}m
+                        </p>
+                      )}
+                    </div>
+                  </button>
+                )
+              })}
+            </div>
+          </section>
+        )}
+      </div>
     </div>
   )
 }

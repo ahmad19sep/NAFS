@@ -1,7 +1,9 @@
 'use client'
 
-import { useState, useRef, useEffect } from 'react'
-import { Send, Zap, Mail, FileText, Trash2 } from 'lucide-react'
+import { useState, useRef, useEffect, useMemo } from 'react'
+import { Send, Zap, Mail, Scale, Trash2, MessageCircle, Sparkles, ChevronLeft, ChevronRight, Loader2 } from 'lucide-react'
+import PageHeader from '@/components/ui/PageHeader'
+import EmptyState from '@/components/ui/EmptyState'
 import { timeAgo } from '@/lib/utils'
 import RichText from '@/components/RichText'
 import GrowthReviewCard, { type GrowthReview } from '@/components/GrowthReviewCard'
@@ -40,8 +42,24 @@ interface Props {
   deepModel: 'gemini' | 'anthropic' | 'cloudflare'
 }
 
+type TabKey = 'pull' | 'tribunal' | 'chat' | 'letters'
+
+const TABS = [
+  { key: 'pull', label: "Today's Pull", icon: Zap },
+  { key: 'tribunal', label: 'Tribunal', icon: Scale },
+  { key: 'chat', label: 'Ask NAFS', icon: MessageCircle },
+  { key: 'letters', label: 'Letters', icon: Mail },
+] as const
+
+const STARTERS = [
+  'What am I neglecting the most?',
+  'Which streak am I closest to breaking?',
+  'Is my sleep hurting my score?',
+  'Give me a plan for tomorrow based on my data',
+]
+
 export default function CoachClient({ userId, reports, letters, lastConversation, growthReview, deepModel }: Props) {
-  const [activeTab, setActiveTab] = useState<'pull' | 'tribunal' | 'chat' | 'letters'>('pull')
+  const [activeTab, setActiveTab] = useState<TabKey>('pull')
   const [messages, setMessages] = useState<Message[]>(
     lastConversation?.messages ?? []
   )
@@ -50,15 +68,20 @@ export default function CoachClient({ userId, reports, letters, lastConversation
   const [chatError, setChatError] = useState<string | null>(null)
   const [selectedReport, setSelectedReport] = useState<Report | null>(null)
   const chatEndRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLInputElement>(null)
 
+  // Keep the newest message (and the composer) in view, also when the chat
+  // tab is opened onto an existing conversation.
   useEffect(() => {
-    chatEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
+    if (activeTab !== 'chat' || messages.length === 0) return
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    chatEndRef.current?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'end' })
+  }, [messages, sending, activeTab])
 
-  const pullReports = reports.filter((r) => r.type === 'pull')
-  const tribunalReports = reports.filter((r) => r.type === 'tribunal')
+  const pullReports = useMemo(() => reports.filter((r) => r.type === 'pull'), [reports])
+  const tribunalReports = useMemo(() => reports.filter((r) => r.type === 'tribunal'), [reports])
   const latestPull = pullReports[0]
-  const latestTribunal = tribunalReports[0]
+  const olderPulls = pullReports.slice(1, 6)
 
   async function sendMessage() {
     if (!input.trim() || sending) return
@@ -89,262 +112,290 @@ export default function CoachClient({ userId, reports, letters, lastConversation
     }
   }
 
-  const TABS = [
-    { key: 'pull', label: "Today's Pull", icon: Zap },
-    { key: 'tribunal', label: 'Tribunal', icon: FileText },
-    { key: 'chat', label: 'Ask Ascend', icon: Send },
-    { key: 'letters', label: 'Letters', icon: Mail },
-  ] as const
-
   return (
-    <div className="mx-auto max-w-md px-4">
-      <div className="pt-2 mb-4">
-        <h1 className="text-2xl font-bold text-foreground">AI Coach</h1>
-        <p className="mt-1 text-sm text-muted-foreground">Your data. Your verdict.</p>
-      </div>
+    <div className="page-shell page-stack">
+      <PageHeader title="AI Coach" subtitle="Your data. Your verdict." />
 
       {/* Growth review — improving, lacking, the pattern, three rules, one question */}
       <GrowthReviewCard initial={growthReview} deepModel={deepModel} />
 
       {/* Tabs */}
-      <div className="grid grid-cols-4 gap-1 rounded-2xl border border-white/10 bg-white/5 p-1 mb-6">
+      <div className="segmented" role="tablist" aria-label="Coach sections">
         {TABS.map(({ key, label, icon: Icon }) => (
           <button
             key={key}
+            type="button"
+            role="tab"
+            id={`coach-tab-${key}`}
+            aria-selected={activeTab === key}
+            aria-controls="coach-panel"
             onClick={() => setActiveTab(key)}
-            className={`flex flex-col items-center gap-1 rounded-xl py-2.5 text-xs font-medium transition-all
-              ${activeTab === key
-                ? 'bg-primary text-white shadow-sm'
-                : 'text-muted-foreground hover:text-foreground'}`}
+            className="segmented-item min-h-[48px] min-w-0 flex-col gap-1 px-1 text-[11px] md:min-h-[44px] md:flex-row md:gap-2 md:text-[13px]"
           >
-            <Icon size={14} />
-            {label.split(' ')[0]}
+            <Icon size={16} aria-hidden className={activeTab === key ? 'text-gold' : undefined} />
+            <span className="max-w-full truncate md:hidden">{label.split(' ')[0]}</span>
+            <span className="hidden truncate md:inline">{label}</span>
           </button>
         ))}
       </div>
 
-      {/* Today's Pull */}
-      {activeTab === 'pull' && (
-        <div className="space-y-4">
-          {latestPull ? (
-            <div className="nafs-card p-5">
-              <div className="flex items-center justify-between mb-3">
-                <span className="text-sm font-semibold text-gold">⚡ Today&apos;s verdict</span>
-                <span className="text-xs text-muted-foreground">{timeAgo(latestPull.generated_at)}</span>
-              </div>
-              <div className="text-foreground leading-relaxed whitespace-pre-wrap text-sm">
-                {latestPull.content_md}
-              </div>
-            </div>
-          ) : (
-            <div className="text-center py-12">
-              <p className="text-4xl">⚡</p>
-              <p className="mt-3 font-semibold text-foreground">No verdict yet today</p>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Log your day to get your Today&apos;s Pull verdict.
-              </p>
-            </div>
-          )}
+      <div id="coach-panel" role="tabpanel" aria-labelledby={`coach-tab-${activeTab}`} className="min-w-0">
 
-          {pullReports.slice(1, 6).map((r) => (
-            <div key={r.id} className="nafs-card p-4">
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs text-muted-foreground">{timeAgo(r.generated_at)}</span>
-              </div>
-              <p className="text-sm text-muted-foreground line-clamp-3">{r.content_md}</p>
-            </div>
-          ))}
-        </div>
-      )}
+        {/* Today's Pull */}
+        {activeTab === 'pull' && (
+          <div className="space-y-4 md:space-y-5">
+            {latestPull ? (
+              <article className="nafs-card-gold p-5">
+                <div className="mb-3 flex items-center justify-between gap-3">
+                  <h2 className="flex min-w-0 items-center gap-2 text-sm font-semibold text-gold">
+                    <Zap size={16} aria-hidden className="flex-shrink-0" />
+                    <span className="truncate">Today&apos;s verdict</span>
+                  </h2>
+                  <span className="flex-shrink-0 text-xs text-muted-foreground">{timeAgo(latestPull.generated_at)}</span>
+                </div>
+                <div className="max-w-prose whitespace-pre-wrap text-[15px] leading-relaxed text-foreground [overflow-wrap:anywhere]">
+                  {latestPull.content_md}
+                </div>
+              </article>
+            ) : (
+              <EmptyState
+                icon={<Zap size={24} />}
+                title="No verdict yet today"
+                description="Log your day to get your Today's Pull verdict."
+              />
+            )}
 
-      {/* Tribunal */}
-      {activeTab === 'tribunal' && (
-        <div className="space-y-4">
-          {selectedReport ? (
-            <div>
-              <button
-                onClick={() => setSelectedReport(null)}
-                className="text-sm text-muted-foreground mb-4 flex items-center gap-1"
-              >
-                ← Back to tribunal archive
-              </button>
-              <div className="nafs-card p-5">
-                <div className="text-sm text-foreground leading-relaxed whitespace-pre-wrap">
-                  {selectedReport.content_md}
+            {olderPulls.length > 0 && (
+              <section>
+                <div className="section-row"><h2 className="section-header">Earlier</h2></div>
+                <div className="page-grid-2">
+                  {olderPulls.map((r) => (
+                    <article key={r.id} className="nafs-card p-4">
+                      <p className="mb-1.5 text-xs text-muted-foreground">{timeAgo(r.generated_at)}</p>
+                      <p className="line-clamp-3 text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{r.content_md}</p>
+                    </article>
+                  ))}
                 </div>
+              </section>
+            )}
+          </div>
+        )}
+
+        {/* Tribunal */}
+        {activeTab === 'tribunal' && (
+          <div>
+            {selectedReport ? (
+              <div className="anim-fade">
+                <button
+                  type="button"
+                  onClick={() => setSelectedReport(null)}
+                  className="btn btn-ghost -ml-3 mb-2 px-3"
+                >
+                  <ChevronLeft size={18} aria-hidden /> Back to tribunal archive
+                </button>
+                <article className="nafs-card p-5">
+                  <div className="mb-3 flex items-center justify-between gap-3">
+                    <h2 className="flex min-w-0 items-center gap-2 text-sm font-semibold text-gold">
+                      <Scale size={16} aria-hidden className="flex-shrink-0" />
+                      <span className="truncate">Weekly Tribunal</span>
+                    </h2>
+                    <span className="flex-shrink-0 text-xs text-muted-foreground">{timeAgo(selectedReport.generated_at)}</span>
+                  </div>
+                  <div className="max-w-prose whitespace-pre-wrap text-[15px] leading-relaxed text-foreground [overflow-wrap:anywhere]">
+                    {selectedReport.content_md}
+                  </div>
+                </article>
               </div>
-            </div>
-          ) : (
-            <>
-              {tribunalReports.length === 0 ? (
-                <div className="text-center py-12">
-                  <p className="text-4xl">⚖️</p>
-                  <p className="mt-3 font-semibold text-foreground">No tribunal yet</p>
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    The Weekly Tribunal runs every Sunday at 8 PM.
-                  </p>
-                </div>
-              ) : (
-                tribunalReports.map((r) => (
+            ) : tribunalReports.length === 0 ? (
+              <EmptyState
+                icon={<Scale size={24} />}
+                title="No tribunal yet"
+                description="The Weekly Tribunal runs every Sunday at 8 PM."
+              />
+            ) : (
+              <div className="page-grid-2">
+                {tribunalReports.map((r) => (
                   <button
                     key={r.id}
+                    type="button"
                     onClick={() => setSelectedReport(r)}
-                    className="w-full nafs-card p-5 text-left hover:border-gold/30 transition-all active:scale-98"
+                    className="nafs-card nafs-card-interactive w-full p-5 text-left"
                   >
-                    <div className="flex items-center justify-between mb-2">
-                      <span className="text-sm font-semibold text-gold">⚖️ Weekly Tribunal</span>
-                      <span className="text-xs text-muted-foreground">{timeAgo(r.generated_at)}</span>
+                    <div className="mb-2 flex items-center justify-between gap-3">
+                      <span className="flex min-w-0 items-center gap-2 text-sm font-semibold text-gold">
+                        <Scale size={16} aria-hidden className="flex-shrink-0" />
+                        <span className="truncate">Weekly Tribunal</span>
+                      </span>
+                      <span className="flex flex-shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                        {timeAgo(r.generated_at)}
+                        <ChevronRight size={14} aria-hidden />
+                      </span>
                     </div>
-                    <p className="text-sm text-muted-foreground line-clamp-4 leading-relaxed">
+                    <p className="line-clamp-4 text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
                       {r.content_md.slice(0, 250)}…
                     </p>
                   </button>
-                ))
-              )}
-            </>
-          )}
-        </div>
-      )}
-
-      {/* Ask Ascend Chat */}
-      {activeTab === 'chat' && (
-        <div className="flex flex-col" style={{ height: 'calc(100vh - 280px)' }}>
-          <div className="flex-1 overflow-y-auto space-y-4 pb-4 scrollbar-hide">
-            {messages.length === 0 && (
-              <div className="text-center py-8">
-                <div className="mx-auto h-14 w-14 rounded-2xl bg-gradient-to-br from-primary/60 to-navy
-                                border border-gold/25 flex items-center justify-center text-2xl">🧠</div>
-                <p className="mt-3 font-semibold text-foreground">Ask your coach anything</p>
-                <p className="mt-1 text-sm text-muted-foreground">
-                  It answers from your real habits, tasks, health and goals — not generic advice.
-                </p>
-                <div className="mt-4 space-y-2">
-                  {[
-                    '📉 What am I neglecting the most?',
-                    '🔥 Which streak am I closest to breaking?',
-                    '🛏️ Is my sleep hurting my score?',
-                    '🗺️ Give me a plan for tomorrow based on my data',
-                  ].map((q) => (
-                    <button
-                      key={q}
-                      onClick={() => setInput(q.replace(/^\S+\s/, ''))}
-                      className="block w-full rounded-xl border border-white/10 bg-white/5
-                                 px-4 py-2.5 text-sm text-left text-foreground hover:bg-white/10
-                                 hover:border-gold/30 transition-all active:scale-[0.99]"
-                    >
-                      {q}
-                    </button>
-                  ))}
-                </div>
+                ))}
               </div>
             )}
+          </div>
+        )}
 
-            {messages.length > 0 && (
-              <div className="flex justify-end">
-                <button disabled={sending} onClick={() => { setMessages([]); setChatError(null) }}
-                  className="flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-muted-foreground/70
-                             hover:text-red-400 hover:bg-red-500/10 transition-colors">
-                  <Trash2 size={11} /> Clear chat
-                </button>
-              </div>
-            )}
-
-            {messages.map((m, i) => (
-              <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                <div className={`max-w-[85%] rounded-2xl px-4 py-3 text-sm leading-relaxed
-                  ${m.role === 'user'
-                    ? 'bg-primary text-white rounded-br-sm'
-                    : 'bg-white/10 border border-white/10 text-foreground rounded-bl-sm'}`}>
-                  {m.role === 'assistant' ? <RichText text={m.content} /> : m.content}
-                </div>
-              </div>
-            ))}
-
-            {sending && (
-              <div className="flex justify-start">
-                <div className="rounded-2xl rounded-bl-sm bg-white/10 border border-white/10 px-4 py-3">
-                  <div className="flex gap-1">
-                    {[0, 1, 2].map((i) => (
-                      <div key={i} className="h-2 w-2 rounded-full bg-muted-foreground animate-bounce"
-                        style={{ animationDelay: `${i * 150}ms` }} />
+        {/* Ask NAFS Chat — the page scrolls; the composer stays pinned
+            just above the dock. */}
+        {activeTab === 'chat' && (
+          <div className="mx-auto flex w-full max-w-2xl flex-col">
+            <div className="space-y-3 pb-3" role="log" aria-live="polite">
+              {messages.length === 0 && (
+                <div className="py-4 text-center">
+                  <div className="icon-tile icon-tile-gold mx-auto h-14 w-14 rounded-2xl" aria-hidden>
+                    <Sparkles size={24} />
+                  </div>
+                  <p className="mt-3 text-base font-semibold text-foreground">Ask your coach anything</p>
+                  <p className="mx-auto mt-1 max-w-sm text-sm leading-relaxed text-muted-foreground">
+                    It answers from your real habits, tasks, health and goals — not generic advice.
+                  </p>
+                  <div className="mt-4 grid grid-cols-1 gap-2 md:grid-cols-2">
+                    {STARTERS.map((q) => (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => { setInput(q); inputRef.current?.focus() }}
+                        className="pressable flex min-h-[48px] w-full items-center rounded-xl border border-white/10 bg-white/5
+                                   px-4 py-2.5 text-left text-sm leading-snug text-foreground active:bg-white/10"
+                      >
+                        {q}
+                      </button>
                     ))}
                   </div>
                 </div>
-              </div>
-            )}
-            <div ref={chatEndRef} />
-          </div>
+              )}
 
-          {/* Turn what was just discussed into tasks and habits, in place */}
-          {messages.length > 0 && (
-            <div className="pb-3">
-              <ChatPlanButton messages={messages} />
-            </div>
-          )}
-
-          {chatError && <p role="alert" className="pb-3 text-sm text-amber-300">{chatError}</p>}
-          <div className="flex gap-2 pb-4">
-            <input
-              type="text"
-              value={input}
-              disabled={sending}
-              maxLength={4000}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && sendMessage()}
-              placeholder="Ask about your data…"
-              className="log-input flex-1"
-            />
-            <button
-              onClick={sendMessage}
-              disabled={!input.trim() || sending}
-              className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary
-                         text-white disabled:opacity-40 transition-all active:scale-95"
-            >
-              <Send size={18} />
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Future Self Letters */}
-      {activeTab === 'letters' && (
-        <div className="space-y-4 pb-8">
-          {letters.length === 0 ? (
-            <div className="text-center py-12">
-              <p className="text-4xl">✉️</p>
-              <p className="mt-3 font-semibold text-foreground">No letters yet</p>
-              <p className="mt-1 text-sm text-muted-foreground">
-                Write a letter to your future self during onboarding.
-              </p>
-            </div>
-          ) : (
-            letters.map((letter) => (
-              <div key={letter.id} className="nafs-card p-5 space-y-4">
-                <div className="flex items-center justify-between">
-                  <p className="text-sm font-semibold text-gold">✉️ Letter from the past</p>
-                  <p className="text-xs text-muted-foreground">{timeAgo(letter.written_at)}</p>
+              {messages.length > 0 && (
+                <div className="flex justify-end">
+                  <button type="button" disabled={sending} onClick={() => { setMessages([]); setChatError(null) }}
+                    className="btn btn-ghost btn-sm -mr-2 active:text-red-300">
+                    <Trash2 size={14} aria-hidden /> Clear chat
+                  </button>
                 </div>
-                <p className="text-sm text-foreground leading-relaxed whitespace-pre-wrap">
-                  {letter.content}
-                </p>
-                {letter.ai_reply_text && (
-                  <div className="border-t border-white/10 pt-4">
-                    <p className="text-xs text-gold font-semibold mb-2">🤖 Ascend reply — based on your current data</p>
-                    <p className="text-sm text-muted-foreground leading-relaxed">
-                      {letter.ai_reply_text}
-                    </p>
+              )}
+
+              {messages.map((m, i) => (
+                <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
+                  <div className={`max-w-[85%] rounded-2xl px-4 py-3 text-[15px] leading-relaxed [overflow-wrap:anywhere]
+                    ${m.role === 'user'
+                      ? 'whitespace-pre-wrap rounded-br-md bg-primary text-white'
+                      : 'rounded-bl-md border border-white/10 bg-white/[0.07] text-foreground'}`}>
+                    {m.role === 'assistant' ? <RichText text={m.content} /> : m.content}
                   </div>
-                )}
-                {!letter.delivered_at && (
-                  <p className="text-xs text-muted-foreground">
-                    Delivers on {letter.target_deliver_date}
-                  </p>
-                )}
+                </div>
+              ))}
+
+              {sending && (
+                <div className="flex justify-start" role="status" aria-label="The coach is replying">
+                  <div className="flex items-center gap-1 rounded-2xl rounded-bl-md border border-white/10 bg-white/[0.07] px-4 py-4">
+                    {[0, 1, 2].map((i) => (
+                      <span key={i} className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted-foreground"
+                        style={{ animationDelay: `${i * 160}ms` }} />
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* Turn what was just discussed into tasks and habits, in place */}
+              {messages.length > 0 && (
+                <div className="pt-1">
+                  <ChatPlanButton messages={messages} />
+                </div>
+              )}
+            </div>
+
+            {/* Composer: solid, pinned above the dock while the page scrolls */}
+            <div className="bottom-dock sticky z-20 -mx-4 border-t border-white/[0.08] bg-background px-4 pb-2 pt-3 md:-mx-0 md:rounded-2xl md:border md:px-3 md:pb-3">
+              {chatError && (
+                <div role="alert" className="notice notice-gold mb-2 text-amber-200">{chatError}</div>
+              )}
+              <div className="flex gap-2">
+                <input
+                  ref={inputRef}
+                  type="text"
+                  value={input}
+                  disabled={sending}
+                  maxLength={4000}
+                  onChange={(e) => setInput(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) sendMessage() }}
+                  placeholder="Ask about your data…"
+                  aria-label="Ask about your data"
+                  enterKeyHint="send"
+                  autoComplete="off"
+                  className="log-input min-w-0 flex-1"
+                />
+                <button
+                  type="button"
+                  onClick={sendMessage}
+                  disabled={!input.trim() || sending}
+                  aria-label="Send"
+                  className="btn btn-gold h-12 w-12 flex-shrink-0 px-0"
+                >
+                  {sending ? <Loader2 size={18} className="animate-spin" aria-hidden /> : <Send size={18} aria-hidden />}
+                </button>
               </div>
-            ))
-          )}
-        </div>
-      )}
+            </div>
+            {/* The scroll margin matches the page's dock clearance, so scrolling
+                here leaves the composer in its natural place instead of
+                letting it ride up over the newest message. */}
+            <div
+              ref={chatEndRef}
+              aria-hidden
+              style={{ scrollMarginBottom: 'calc(var(--safe-bottom) + var(--dock-space) + 1.5rem)' }}
+            />
+          </div>
+        )}
+
+        {/* Future Self Letters */}
+        {activeTab === 'letters' && (
+          letters.length === 0 ? (
+            <EmptyState
+              icon={<Mail size={24} />}
+              title="No letters yet"
+              description="Write a letter to your future self during onboarding."
+            />
+          ) : (
+            <div className="page-grid-2 items-start">
+              {letters.map((letter) => (
+                <article key={letter.id} className="nafs-card space-y-4 p-5">
+                  <div className="flex items-center justify-between gap-3">
+                    <h2 className="flex min-w-0 items-center gap-2 text-sm font-semibold text-gold">
+                      <Mail size={16} aria-hidden className="flex-shrink-0" />
+                      <span className="truncate">Letter from the past</span>
+                    </h2>
+                    <p className="flex-shrink-0 text-xs text-muted-foreground">{timeAgo(letter.written_at)}</p>
+                  </div>
+                  <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-foreground [overflow-wrap:anywhere]">
+                    {letter.content}
+                  </p>
+                  {letter.ai_reply_text && (
+                    <div className="surface-inset p-4">
+                      <p className="mb-2 flex items-center gap-1.5 text-xs font-semibold text-gold">
+                        <Sparkles size={13} aria-hidden className="flex-shrink-0" />
+                        NAFS reply — based on your current data
+                      </p>
+                      <p className="text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+                        {letter.ai_reply_text}
+                      </p>
+                    </div>
+                  )}
+                  {!letter.delivered_at && (
+                    <p className="text-xs tabular-nums text-muted-foreground">
+                      Delivers on {letter.target_deliver_date}
+                    </p>
+                  )}
+                </article>
+              ))}
+            </div>
+          )
+        )}
+      </div>
     </div>
   )
 }

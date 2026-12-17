@@ -8,6 +8,7 @@ import { cn } from '@/lib/utils'
 import { useBodyScrollLock } from '@/hooks/useBodyScrollLock'
 import { openQuickAdd } from '@/lib/quick-add'
 import ChatPlanButton from '@/components/ChatPlanButton'
+import RichText from '@/components/RichText'
 
 /**
  * The coach, reachable from anywhere.
@@ -45,7 +46,11 @@ export default function CoachBubble() {
   }, [messages, open, busy])
 
   useEffect(() => {
-    if (open) setTimeout(() => inputRef.current?.focus(), 50)
+    if (!open) return
+    const t = setTimeout(() => inputRef.current?.focus(), 50)
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
+    document.addEventListener('keydown', onKey)
+    return () => { clearTimeout(t); document.removeEventListener('keydown', onKey) }
   }, [open])
 
   // Redundant on the Coach page itself.
@@ -89,127 +94,130 @@ export default function CoachBubble() {
       {/* The bubble. Sits above the floating dock, clear of the centre + button. */}
       {!open && (
         <button
+          type="button"
           aria-label="Ask the coach"
+          aria-haspopup="dialog"
           onClick={() => setOpen(true)}
-          className="fixed right-4 z-40 flex h-12 w-12 items-center justify-center rounded-full
+          className="pressable bottom-dock fixed right-4 z-40 flex h-12 w-12 items-center justify-center rounded-full
                      bg-gradient-to-b from-[#1A6B7E] to-[#0F4C5C] text-white
-                     ring-2 ring-[#0a1622]
-                     shadow-[0_10px_24px_rgba(15,76,92,0.45)]
-                     transition-all hover:scale-105 active:scale-95"
-          style={{ bottom: 'calc(env(safe-area-inset-bottom, 0px) + 88px)' }}
+                     ring-2 ring-background
+                     shadow-[0_10px_24px_rgba(15,76,92,0.45)] lg:right-6 lg:h-14 lg:w-14"
         >
-          <Sparkles size={20} />
+          <Sparkles size={20} aria-hidden />
         </button>
       )}
 
-      {/* The sheet. Above the dock so the input is never hidden behind it. */}
+      {/* The sheet. The overlay reserves the dock's space, so the input is
+          never hidden behind it. */}
       {open && (
-        <div className="modal-overlay items-end backdrop-blur-sm animate-in fade-in z-[60]"
-          onClick={() => setOpen(false)}>
+        <div className="modal-overlay items-end sm:items-center"
+          onClick={(e) => { if (e.target === e.currentTarget) setOpen(false) }}>
           <div
-            className="flex w-full max-w-md flex-col rounded-t-3xl border-t border-white/10
-                       bg-gradient-to-b from-[#16314a] via-[#0f2235] to-[#0b1a2b]
-                       shadow-[0_-12px_40px_rgba(0,0,0,0.4)] animate-slide-up"
-            style={{
-              height: 'min(78vh, 640px)',
-              paddingBottom: 'max(env(safe-area-inset-bottom), 0.75rem)',
-            }}
-            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Coach"
+            className="modal-sheet flex h-[min(78dvh,640px)] flex-col"
           >
-            <div className="flex justify-center pt-2.5 pb-1">
-              <div className="h-1 w-12 rounded-full bg-white/20" />
-            </div>
+            <div className="sheet-handle sm:hidden" aria-hidden />
 
             {/* Header */}
-            <div className="flex items-center justify-between px-5 pt-1 pb-3 flex-shrink-0">
-              <div className="flex items-center gap-2">
-                <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-gold/10 border border-gold/20">
-                  <Sparkles size={15} className="text-gold" />
-                </div>
-                <div>
-                  <p className="text-sm font-bold text-foreground leading-tight">Coach</p>
-                  <p className="text-[10px] text-muted-foreground">Answers from your last 30 days</p>
+            <div className="sheet-header">
+              <div className="flex min-w-0 items-center gap-3">
+                <span className="icon-tile icon-tile-gold" aria-hidden>
+                  <Sparkles size={18} />
+                </span>
+                <div className="min-w-0">
+                  <h2 className="sheet-title truncate">Coach</h2>
+                  <p className="truncate text-xs text-muted-foreground">Answers from your last 30 days</p>
                 </div>
               </div>
-              <div className="flex items-center gap-1">
-                <Link href="/coach" onClick={() => setOpen(false)} aria-label="Open full coach"
-                  className="h-8 w-8 rounded-lg hover:bg-white/10 flex items-center justify-center transition-colors text-muted-foreground">
-                  <ExternalLink size={15} />
+              <div className="-mr-2.5 flex flex-shrink-0 items-center">
+                <Link href="/coach" prefetch onClick={() => setOpen(false)} aria-label="Open full coach"
+                  className="icon-btn">
+                  <ExternalLink size={18} aria-hidden />
                 </Link>
-                <button onClick={() => setOpen(false)} aria-label="Close"
-                  className="h-8 w-8 rounded-lg hover:bg-white/10 flex items-center justify-center transition-colors">
-                  <X size={16} className="text-muted-foreground" />
+                <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="icon-btn">
+                  <X size={20} aria-hidden />
                 </button>
               </div>
             </div>
 
             {/* Messages */}
-            <div ref={listRef} className="flex-1 overflow-y-auto px-4 space-y-2.5 pb-2">
+            <div ref={listRef} role="log" aria-live="polite"
+              className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-4 pb-3 [-webkit-overflow-scrolling:touch]">
               {messages.length === 0 && !busy && (
-                <div className="py-8 text-center">
-                  <p className="text-sm font-semibold text-foreground">Ask anything</p>
-                  <p className="mt-1 text-xs text-muted-foreground max-w-[260px] mx-auto leading-relaxed">
+                <div className="flex min-h-full flex-col items-center justify-center py-6 text-center">
+                  <p className="text-base font-semibold text-foreground">Ask anything</p>
+                  <p className="mx-auto mt-1 max-w-[280px] text-[13px] leading-relaxed text-muted-foreground">
                     Why did I miss Fajr this week? What should I fix first? Where am I actually improving?
                   </p>
                   {/* Slipped into something? That is a plan, not a chat — hand it
                       to the planner, which proposes steps you confirm one by one. */}
                   <button
+                    type="button"
                     onClick={() => { setOpen(false); openQuickAdd({ mode: 'plan', planMode: 'overcome' }) }}
-                    className="mt-4 inline-flex items-center gap-1.5 rounded-full border border-gold/30 bg-gold/10
-                               px-3.5 py-1.5 text-[11px] font-semibold text-gold hover:bg-gold/15 transition-all active:scale-95">
-                    <LifeBuoy size={12} /> I&apos;ve slipped into something — plan a way out
+                    className="pressable mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-full border border-gold/30 bg-gold/10
+                               px-4 text-left text-[13px] font-semibold leading-snug text-gold active:bg-gold/20">
+                    <LifeBuoy size={15} className="flex-shrink-0" aria-hidden /> I&apos;ve slipped into something — plan a way out
                   </button>
                 </div>
               )}
               {messages.map((m, i) => (
                 <div key={i} className={cn('flex', m.role === 'user' ? 'justify-end' : 'justify-start')}>
                   <div className={cn(
-                    'max-w-[85%] rounded-2xl px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap',
+                    'max-w-[85%] rounded-2xl px-3.5 py-2.5 text-[15px] leading-relaxed [overflow-wrap:anywhere]',
                     m.role === 'user'
-                      ? 'bg-primary text-white rounded-br-md'
-                      : 'bg-white/[0.06] border border-white/10 text-foreground rounded-bl-md',
+                      ? 'whitespace-pre-wrap rounded-br-md bg-primary text-white'
+                      : 'rounded-bl-md border border-white/10 bg-white/[0.06] text-foreground',
                   )}>
-                    {m.content}
+                    {m.role === 'assistant' ? <RichText text={m.content} /> : m.content}
                   </div>
                 </div>
               ))}
               {busy && (
-                <div className="flex justify-start">
-                  <div className="rounded-2xl rounded-bl-md bg-white/[0.06] border border-white/10 px-3.5 py-2.5">
-                    <Loader2 size={14} className="animate-spin text-gold" />
+                <div className="flex justify-start" role="status" aria-label="The coach is replying">
+                  <div className="flex items-center gap-1 rounded-2xl rounded-bl-md border border-white/10 bg-white/[0.06] px-4 py-3.5">
+                    {[0, 1, 2].map((d) => (
+                      <span key={d} className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted-foreground"
+                        style={{ animationDelay: `${d * 160}ms` }} />
+                    ))}
                   </div>
                 </div>
               )}
-              {error && <p className="text-xs text-red-400 px-1">{error}</p>}
+              {error && <div role="alert" className="notice notice-error">{error}</div>}
+
+              {/* Turn the conversation into tasks and habits, without leaving it.
+                  Inside the scroll area so a long plan can never push the input
+                  off the sheet. */}
+              {messages.length > 0 && (
+                <div className="pt-1">
+                  <ChatPlanButton messages={messages} compact onNavigate={() => setOpen(false)} />
+                </div>
+              )}
             </div>
 
-            {/* Turn the conversation into tasks and habits, without leaving it */}
-            {messages.length > 0 && (
-              <div className="flex-shrink-0 px-4 pt-1">
-                <ChatPlanButton messages={messages} compact onNavigate={() => setOpen(false)} />
-              </div>
-            )}
-
             {/* Input */}
-            <div className="px-4 pt-2 flex-shrink-0">
-              <div className="flex items-end gap-2 rounded-2xl border border-white/10 bg-white/5 p-1.5">
+            <div className="flex-shrink-0 border-t border-white/[0.08] px-3 py-2.5">
+              <div className="flex items-end gap-1.5 rounded-2xl border border-white/10 bg-white/5 p-1
+                              transition-colors focus-within:border-gold/50">
                 <textarea
                   ref={inputRef}
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send() }
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() }
                   }}
                   rows={1}
+                  aria-label="Message the coach"
                   placeholder="Message the coach…"
-                  className="flex-1 resize-none bg-transparent px-2.5 py-2 text-sm text-foreground
-                             placeholder:text-muted-foreground outline-none max-h-28"
-                  style={{ minHeight: 38 }}
+                  enterKeyHint="send"
+                  className="max-h-28 min-h-[44px] flex-1 resize-none bg-transparent px-3 py-2.5 text-base leading-6 text-foreground
+                             outline-none placeholder:text-muted-foreground/70 focus-visible:outline-none"
                 />
-                <button onClick={send} disabled={!input.trim() || busy} aria-label="Send"
-                  className="flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-xl
-                             bg-gold text-[#0b1a2b] transition-all active:scale-95 disabled:opacity-40">
-                  {busy ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
+                <button type="button" onClick={send} disabled={!input.trim() || busy} aria-label="Send"
+                  className="pressable flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-xl
+                             bg-gold text-[#0b1a2b] disabled:opacity-40">
+                  {busy ? <Loader2 size={18} className="animate-spin" aria-hidden /> : <Send size={18} aria-hidden />}
                 </button>
               </div>
             </div>

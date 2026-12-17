@@ -1,6 +1,7 @@
 'use client'
 
 import { useState, useEffect } from 'react'
+import { MoonStar } from 'lucide-react'
 
 interface Props {
   nextPrayerName: string
@@ -30,11 +31,17 @@ export default function PrayerCountdown({ nextPrayerName, nextPrayerTime }: Prop
   }, [nextPrayerTime])
 
   return (
-    <div className="flex items-center gap-3 rounded-2xl border border-primary/30 bg-primary/10 px-4 py-3">
-      <span className="text-2xl">🕌</span>
-      <div>
-        <p className="text-xs text-muted-foreground">{nextPrayerName} in</p>
-        <p className="font-mono text-lg font-bold text-gold tabular-nums">{timeLeft}</p>
+    <div className="flex min-h-[64px] items-center gap-3 rounded-2xl border border-primary/40 bg-primary/15 px-4 py-3">
+      <span className="icon-tile icon-tile-gold" aria-hidden>
+        <MoonStar size={18} />
+      </span>
+      <div className="min-w-0">
+        <p className="truncate text-xs text-muted-foreground">{nextPrayerName} in</p>
+        {/* Fixed line height so the row does not jump when the clock mounts. */}
+        <p className="min-h-[1.75rem] font-mono text-lg font-bold leading-7 tabular-nums text-gold"
+          role="timer" aria-live="off">
+          {timeLeft || '--:--:--'}
+        </p>
       </div>
     </div>
   )

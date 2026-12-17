@@ -66,14 +66,14 @@ export default function ChatPlanButton({ messages, onCreated, onNavigate, compac
   if (plan) {
     return (
       <div className={compact ? 'space-y-2' : 'space-y-3'}>
-        <div className="flex items-center justify-between">
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-gold">Proposed plan</p>
-          <button onClick={() => setPlan(null)} aria-label="Dismiss the plan"
-            className="rounded-lg p-1 text-muted-foreground transition-colors hover:text-foreground">
-            <X size={14} />
+        <div className="flex items-center justify-between gap-2">
+          <p className="section-header text-gold">Proposed plan</p>
+          <button type="button" onClick={() => setPlan(null)} aria-label="Dismiss the plan"
+            className="icon-btn -my-1.5 -mr-2">
+            <X size={18} aria-hidden />
           </button>
         </div>
-        {note && <p className="text-[11px] text-muted-foreground">{note}</p>}
+        {note && <p className="text-xs leading-snug text-muted-foreground">{note}</p>}
         <PlanSteps plan={plan} dropped={dropped} showHeader
           onCreated={onCreated} onNavigate={onNavigate}
           onDiscard={() => setPlan(null)} discardLabel="Discard" />
@@ -83,15 +83,13 @@ export default function ChatPlanButton({ messages, onCreated, onNavigate, compac
 
   return (
     <div>
-      <button onClick={build} disabled={busy}
-        className="flex w-full items-center justify-center gap-2 rounded-xl border border-gold/30 bg-gold/10
-                   py-2.5 text-xs font-semibold text-gold transition-all hover:bg-gold/15
-                   active:scale-[0.99] disabled:opacity-50">
+      <button type="button" onClick={build} disabled={busy} aria-busy={busy}
+        className="btn btn-block border border-gold/30 bg-gold/10 text-gold active:bg-gold/20">
         {busy
-          ? <><Loader2 size={14} className="animate-spin" /> Working out a plan…</>
-          : <><ClipboardList size={14} /> Build a plan from this</>}
+          ? <><Loader2 size={16} className="animate-spin" aria-hidden /> Working out a plan…</>
+          : <><ClipboardList size={16} aria-hidden /> Build a plan from this</>}
       </button>
-      {error && <p className="mt-1.5 text-[11px] text-red-400">{error}</p>}
+      {error && <p role="alert" className="field-error">{error}</p>}
     </div>
   )
 }

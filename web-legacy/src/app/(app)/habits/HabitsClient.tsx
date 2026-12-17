@@ -1,14 +1,19 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
-import { Plus, MoreVertical, Bell, X, Pencil, Pause, Play, Trash2, BarChart3, Check, Minus, Sparkles, RefreshCw } from 'lucide-react'
+import {
+  Plus, MoreVertical, Bell, X, Pencil, Pause, Play, Trash2, BarChart3, Check, Minus, Sparkles, RefreshCw,
+  Flame, Clock, CheckCircle2, Hash, Timer, BookOpen, Repeat, Trophy,
+} from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { Habit, HabitLog, HabitType, ScheduleKind, Weekday } from '@/types'
 import HistoryTeaserCard from '@/components/HistoryTeaserCard'
+import PageHeader from '@/components/ui/PageHeader'
+import EmptyState from '@/components/ui/EmptyState'
+import Sheet from '@/components/ui/Sheet'
 import { computeHabitsHistory } from '@/lib/history'
 import { currentStreak } from '@/lib/streak'
-import { useBodyScrollLock } from '@/hooks/useBodyScrollLock'
 
 // ---------- helpers ----------
 const WEEKDAY_CODES: Weekday[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
@@ -55,12 +60,16 @@ function formatSchedule(habit: Habit): string {
   return parts.join(' · ')
 }
 
-const TYPE_META: Record<HabitType, { emoji: string; label: string; hint: string }> = {
-  simple:   { emoji: '✅', label: 'Yes / No',  hint: 'Did I do it today?' },
-  counter:  { emoji: '🔢', label: 'Counter',   hint: 'Reach a daily count (e.g. 8 glasses)' },
-  duration: { emoji: '⏱',  label: 'Duration',  hint: 'Spend time on it (e.g. 30 min)' },
-  subject:  { emoji: '📖', label: 'Subject',   hint: 'Track progress through a book / course' },
+const TYPE_META: Record<HabitType, { icon: typeof Check; label: string; hint: string }> = {
+  simple:   { icon: CheckCircle2, label: 'Yes / No',  hint: 'Did I do it today?' },
+  counter:  { icon: Hash,         label: 'Counter',   hint: 'Reach a daily count (e.g. 8 glasses)' },
+  duration: { icon: Timer,        label: 'Duration',  hint: 'Spend time on it (e.g. 30 min)' },
+  subject:  { icon: BookOpen,     label: 'Subject',   hint: 'Track progress through a book / course' },
 }
+
+type LogPayload = Partial<{
+  completed: boolean; value: number; duration_mins: number; notes: string | null; subject_delta: number
+}>
 
 // ---------- props ----------
 interface Props {
@@ -116,13 +125,24 @@ function habitToForm(h: Habit): FormState {
   }
 }
 
+const EMPTY_LOGS: HabitLog[] = []
+
+/** How long an optimistic value may outlive its request while the server data catches up. */
+const SETTLE_MS = 4000
+
 // ============================================================
 // MAIN
 // ============================================================
 export default function HabitsClient({ userId, habits, logs, today }: Props) {
   const router = useRouter()
+  const [, startTransition] = useTransition()
   const [formOpen, setFormOpen] = useState<FormState | null>(null)
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+
+  const refresh = useCallback(() => {
+    startTransition(() => router.refresh())
+  }, [router])
 
   const history = useMemo(() => computeHabitsHistory(habits, logs, today), [habits, logs, today])
 
@@ -132,45 +152,193 @@ export default function HabitsClient({ userId, habits, logs, today }: Props) {
     return () => window.removeEventListener('click', close)
   }, [])
 
-  // ---- aggregate ----
-  const todayLogs = useMemo(() => logs.filter((l) => l.date === today), [logs, today])
-  const logFor = (id: string) => todayLogs.find((l) => l.habit_id === id)
+  // ---- optimistic layer ----
+  // The server stays the source of truth: these only cover the gap between a
+  // tap and the refreshed props arriving, and are dropped if the request fails.
+  const [logPatch, setLogPatch] = useState<Record<string, Partial<HabitLog>>>({})
+  const [pausePatch, setPausePatch] = useState<Record<string, boolean>>({})
+  const [hidden, setHidden] = useState<Set<string>>(new Set())
+  const logInFlight = useRef<Map<string, number>>(new Map())
+  const busy = useRef<Set<string>>(new Set())
 
-  const visible = habits.filter((h) => h.is_active)
+  const settledAt = useRef<Map<string, number>>(new Map())
+  const latest = useRef({ habits, logs, today })
+
+  // Drops patches the server has caught up with. Refreshes are queued, so one
+  // that started before a request finished can land after it with the old
+  // value; a patch that still disagrees is kept for a short window rather than
+  // letting the card flick back, then dropped so the server always wins.
+  const prune = useCallback(() => {
+    const cur = latest.current
+    const now = Date.now()
+    const recent = (key: string) => now - (settledAt.current.get(key) ?? 0) < SETTLE_MS
+    setLogPatch((prev) => {
+      const keys = Object.keys(prev)
+      if (keys.length === 0) return prev
+      const next: Record<string, Partial<HabitLog>> = {}
+      for (const id of keys) {
+        const p = prev[id]
+        if ((logInFlight.current.get(id) ?? 0) > 0) { next[id] = p; continue }
+        const s = cur.logs.find((l) => l.habit_id === id && l.date === cur.today)
+        const agrees =
+          (p.completed === undefined || p.completed === (s?.completed ?? false)) &&
+          (p.value === undefined || p.value === (s?.value ?? 0)) &&
+          (p.duration_mins === undefined || p.duration_mins === (s?.duration_mins ?? 0))
+        if (!agrees && recent(`log:${id}`)) next[id] = p
+      }
+      return Object.keys(next).length === keys.length ? prev : next
+    })
+    setPausePatch((prev) => {
+      const keys = Object.keys(prev)
+      if (keys.length === 0) return prev
+      const next: Record<string, boolean> = {}
+      for (const id of keys) {
+        const s = cur.habits.find((h) => h.id === id)
+        if (busy.current.has(id) || (s !== undefined && s.is_paused !== prev[id] && recent(id))) next[id] = prev[id]
+      }
+      return Object.keys(next).length === keys.length ? prev : next
+    })
+    setHidden((prev) => {
+      if (prev.size === 0) return prev
+      const next = new Set<string>()
+      prev.forEach((id) => {
+        const present = cur.habits.some((h) => h.id === id && h.is_active)
+        if (busy.current.has(id) || (present && recent(id))) next.add(id)
+      })
+      return next.size === prev.size ? prev : next
+    })
+  }, [])
+
+  useEffect(() => {
+    latest.current = { habits, logs, today }
+    prune()
+  }, [habits, logs, today, prune])
+
+  // Records when a request finished and guarantees its patch is re-checked
+  // even if no further refresh arrives.
+  const settle = useCallback((key: string) => {
+    settledAt.current.set(key, Date.now())
+    window.setTimeout(prune, SETTLE_MS + 100)
+  }, [prune])
+
+  // ---- aggregate ----
+  const todayLogById = useMemo(() => {
+    const m = new Map<string, HabitLog>()
+    for (const l of logs) if (l.date === today) m.set(l.habit_id, l)
+    for (const id of Object.keys(logPatch)) {
+      const base = m.get(id)
+      m.set(id, {
+        ...(base ?? { habit_id: id, date: today, completed: false, value: 0, duration_mins: 0 }),
+        ...logPatch[id],
+      } as HabitLog)
+    }
+    return m
+  }, [logs, today, logPatch])
+
+  const logsByHabit = useMemo(() => {
+    const m = new Map<string, HabitLog[]>()
+    for (const l of logs) {
+      const arr = m.get(l.habit_id)
+      if (arr) arr.push(l)
+      else m.set(l.habit_id, [l])
+    }
+    return m
+  }, [logs])
+
+  const visible = useMemo(() => habits
+    .filter((h) => h.is_active && !hidden.has(h.id))
+    .map((h) => {
+      const p = pausePatch[h.id]
+      return p !== undefined && p !== h.is_paused ? { ...h, is_paused: p } : h
+    }), [habits, hidden, pausePatch])
+
   const scheduled = visible.filter((h) => isScheduledToday(h))
-  const doneToday = scheduled.filter((h) => isCompletedToday(h, logFor(h.id))).length
+  const doneToday = scheduled.filter((h) => isCompletedToday(h, todayLogById.get(h.id))).length
   const pct = scheduled.length > 0 ? Math.round((doneToday / scheduled.length) * 100) : 0
+  const allDone = pct >= 100 && scheduled.length > 0
   const longestStreak = visible.reduce((m, h) => Math.max(m, h.longest_streak ?? 0), 0)
 
-  async function logHabit(habitId: string, payload: Partial<{
-    completed: boolean; value: number; duration_mins: number; notes: string | null; subject_delta: number
-  }>) {
-    await fetch('/api/habits/log', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ habitId, date: today, ...payload }),
+  const logHabit = useCallback(async (habitId: string, payload: LogPayload) => {
+    setActionError(null)
+    // Subject progress also moves the habit's position on the server, so it
+    // waits for the real data rather than guessing.
+    const optimistic = payload.subject_delta === undefined
+    const flights = logInFlight.current
+    flights.set(habitId, (flights.get(habitId) ?? 0) + 1)
+    if (optimistic) {
+      const patch: Partial<HabitLog> = {}
+      if (payload.completed !== undefined) patch.completed = payload.completed
+      if (payload.value !== undefined) patch.value = payload.value
+      if (payload.duration_mins !== undefined) patch.duration_mins = payload.duration_mins
+      setLogPatch((p) => ({ ...p, [habitId]: { ...p[habitId], ...patch } }))
+    }
+    const rollback = () => setLogPatch((p) => {
+      if (!(habitId in p)) return p
+      const next = { ...p }
+      delete next[habitId]
+      return next
     })
-    router.refresh()
-  }
+    try {
+      const res = await fetch('/api/habits/log', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ habitId, date: today, ...payload }),
+      })
+      if (!res.ok) {
+        rollback()
+        setActionError('That was not saved. Try again.')
+      }
+    } catch {
+      rollback()
+      setActionError('That was not saved — check your connection and try again.')
+    } finally {
+      flights.set(habitId, Math.max(0, (flights.get(habitId) ?? 1) - 1))
+      settle(`log:${habitId}`)
+    }
+    refresh()
+  }, [today, refresh, settle])
 
-  async function deleteHabit(id: string) {
+  const deleteHabit = useCallback(async (h: Habit) => {
+    setMenuOpenId(null)
+    if (busy.current.has(h.id)) return
     if (!confirm('Delete this habit? History will be removed too.')) return
-    await fetch(`/api/habits/${id}`, { method: 'DELETE' })
-    router.refresh()
-  }
+    busy.current.add(h.id)
+    setActionError(null)
+    setHidden((p) => new Set(p).add(h.id))
+    const unhide = () => setHidden((p) => {
+      const next = new Set(p)
+      next.delete(h.id)
+      return next
+    })
+    try {
+      const res = await fetch(`/api/habits/${h.id}`, { method: 'DELETE' })
+      if (!res.ok) {
+        unhide()
+        setActionError('That habit could not be deleted. Try again.')
+      }
+    } catch {
+      unhide()
+      setActionError('That habit could not be deleted — check your connection and try again.')
+    } finally {
+      busy.current.delete(h.id)
+      settle(h.id)
+    }
+    refresh()
+  }, [refresh, settle])
 
-  async function dismissAiStarter(id: string) {
+  const dismissAiStarter = useCallback(async (id: string) => {
     await fetch(`/api/habits/${id}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ai_starter_pack: null }),
     })
-    router.refresh()
-  }
+    refresh()
+  }, [refresh])
 
   const [generatingAiFor, setGeneratingAiFor] = useState<string | null>(null)
-  async function generateAiStarter(id: string) {
+  const generateAiStarter = useCallback(async (id: string) => {
     setGeneratingAiFor(id)
+    setActionError(null)
     try {
       const res = await fetch('/api/ai/habit-starter', {
         method: 'POST',
@@ -179,130 +347,189 @@ export default function HabitsClient({ userId, habits, logs, today }: Props) {
       })
       if (!res.ok) {
         const b = await res.json().catch(() => ({}))
-        alert(b?.error || 'AI tips failed — try again')
+        setActionError(b?.error || 'AI tips failed — try again')
       } else {
-        router.refresh()
+        refresh()
       }
     } catch (e: any) {
-      alert(e?.message || 'Network error')
+      setActionError(e?.message || 'Network error')
     }
     setGeneratingAiFor(null)
-  }
+  }, [refresh])
 
-  async function addRelatedHabit(h: any) {
-    await fetch('/api/habits', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        userId,
-        name: h.name,
-        emoji: h.emoji || '⭐',
-        type: h.type,
-        target_value: h.target_value ?? 1,
-        unit: h.unit ?? '',
-        time_target_mins: h.time_target_mins ?? 0,
-        category: 'custom',
-        score_weight: 2,
-        schedule_kind: 'daily',
-      }),
+  const addRelatedHabit = useCallback(async (h: any) => {
+    // One request per suggestion, however many times it is tapped.
+    const key = `related:${h.name}`
+    if (busy.current.has(key)) return
+    busy.current.add(key)
+    try {
+      await fetch('/api/habits', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId,
+          name: h.name,
+          emoji: h.emoji || '⭐',
+          type: h.type,
+          target_value: h.target_value ?? 1,
+          unit: h.unit ?? '',
+          time_target_mins: h.time_target_mins ?? 0,
+          category: 'custom',
+          score_weight: 2,
+          schedule_kind: 'daily',
+        }),
+      })
+      refresh()
+    } finally {
+      busy.current.delete(key)
+    }
+  }, [userId, refresh])
+
+  const togglePause = useCallback(async (h: Habit) => {
+    setMenuOpenId(null)
+    if (busy.current.has(h.id)) return
+    busy.current.add(h.id)
+    setActionError(null)
+    const paused = !h.is_paused
+    setPausePatch((p) => ({ ...p, [h.id]: paused }))
+    const rollback = () => setPausePatch((p) => {
+      const next = { ...p }
+      delete next[h.id]
+      return next
     })
-    router.refresh()
-  }
-  async function togglePause(h: Habit) {
-    await fetch(`/api/habits/${h.id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ is_paused: !h.is_paused }),
-    })
-    router.refresh()
-  }
+    try {
+      const res = await fetch(`/api/habits/${h.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ is_paused: paused }),
+      })
+      if (!res.ok) {
+        rollback()
+        setActionError('That change was not saved. Try again.')
+      }
+    } catch {
+      rollback()
+      setActionError('That change was not saved — check your connection and try again.')
+    } finally {
+      busy.current.delete(h.id)
+      settle(h.id)
+    }
+    refresh()
+  }, [refresh, settle])
+
+  const toggleMenu = useCallback((id: string) => {
+    setMenuOpenId((cur) => (cur === id ? null : id))
+  }, [])
+  const editHabit = useCallback((h: Habit) => {
+    setMenuOpenId(null)
+    setFormOpen(habitToForm(h))
+  }, [])
+  const closeForm = useCallback(() => setFormOpen(null), [])
+  const onSaved = useCallback(() => { setFormOpen(null); refresh() }, [refresh])
 
   return (
-    <div className="mx-auto max-w-md px-4 space-y-4 pb-8">
-      {/* Header */}
-      <div className="pt-3">
-        <p className="text-xs text-muted-foreground">
-          {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
-        </p>
-        <div className="flex items-baseline justify-between mt-0.5">
-          <h1 className="text-2xl font-bold text-foreground">Habits</h1>
-          <button onClick={() => setFormOpen({ ...blankForm })}
-            className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-3.5 py-2 text-sm font-semibold
-                       text-foreground hover:bg-white/10 hover:border-gold/40 transition-all active:scale-95">
-            <Plus size={14} className="text-gold" /> New
+    <div className="page-shell page-stack">
+      <PageHeader
+        title="Habits"
+        subtitle={new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
+        actions={
+          <button type="button" onClick={() => setFormOpen({ ...blankForm })} className="btn btn-gold">
+            <Plus size={18} aria-hidden /> New
+          </button>
+        }
+      />
+
+      {actionError && (
+        <div className="notice notice-error items-center py-1.5 pr-1.5" role="alert">
+          <p className="min-w-0 flex-1">{actionError}</p>
+          <button type="button" onClick={() => setActionError(null)} aria-label="Dismiss" className="icon-btn">
+            <X size={18} aria-hidden />
           </button>
         </div>
-        <p className="text-sm text-muted-foreground mt-0.5">
-          {scheduled.length} active · {doneToday} done today
-        </p>
-      </div>
-
-      {/* Aggregate progress card */}
-      <div className="nafs-card p-4">
-        <div className="flex items-center justify-between mb-2">
-          <p className="text-sm font-semibold text-foreground">Today&apos;s habit progress</p>
-          <span className={cn('text-xl font-bold tabular-nums',
-            pct >= 100 && scheduled.length > 0 ? 'text-emerald-400'
-            : pct >= 50 ? 'text-gold' : 'text-muted-foreground'
-          )}>{pct}%</span>
-        </div>
-        <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
-          <div className={cn('h-full rounded-full transition-all',
-            pct >= 100 && scheduled.length > 0 ? 'bg-emerald-400' : 'bg-gold'
-          )} style={{ width: `${pct}%` }} />
-        </div>
-        <div className="flex justify-between items-center mt-2 text-xs">
-          <span className="text-muted-foreground">{doneToday} / {scheduled.length} done</span>
-          {longestStreak > 0 && (
-            <span className="text-orange-400 font-semibold">🔥 longest streak: {longestStreak}d</span>
-          )}
-        </div>
-      </div>
-
-      {/* History teaser */}
-      {visible.length > 0 && (
-        <HistoryTeaserCard
-          days={history}
-          title="Habits history"
-          href="/history?tab=habits"
-          emoji="🔄"
-          accent="teal"
-        />
       )}
+
+      <div className={cn(visible.length > 0 ? 'page-grid-2 items-start' : undefined)}>
+        {/* Aggregate progress card */}
+        <section aria-label="Today's habit progress" className="nafs-card p-4">
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <p className="section-title min-w-0 truncate">Today&apos;s habit progress</p>
+            <span className={cn('text-2xl font-bold tabular-nums leading-none',
+              allDone ? 'text-emerald-400' : pct >= 50 ? 'text-gold' : 'text-muted-foreground'
+            )}>{pct}%</span>
+          </div>
+          <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
+            <div className="progress-fill" style={{ width: `${pct}%`, ...(allDone ? { background: '#34d399' } : null) }} />
+          </div>
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
+            <span className="tabular-nums text-muted-foreground">
+              {scheduled.length} active · {doneToday} done today
+            </span>
+            {longestStreak > 0 && (
+              <span className="inline-flex items-center gap-1 font-semibold tabular-nums text-orange-400">
+                <Flame size={13} aria-hidden /> longest streak: {longestStreak}d
+              </span>
+            )}
+          </div>
+        </section>
+
+        {/* History teaser */}
+        {visible.length > 0 && (
+          <HistoryTeaserCard
+            days={history}
+            title="Habits history"
+            href="/history?tab=habits"
+            emoji="🔄"
+            accent="teal"
+          />
+        )}
+      </div>
 
       {/* Empty state */}
       {visible.length === 0 && (
-        <div className="text-center py-14">
-          <p className="text-5xl">💪</p>
-          <p className="mt-3 font-semibold text-foreground">No habits yet</p>
-          <p className="mt-1 text-sm text-muted-foreground">Tap New to create your first habit.</p>
-        </div>
+        <EmptyState
+          icon={<Repeat size={24} />}
+          title="No habits yet"
+          description="Tap New to create your first habit."
+          action={
+            <button type="button" onClick={() => setFormOpen({ ...blankForm })} className="btn btn-gold">
+              <Plus size={18} aria-hidden /> New habit
+            </button>
+          }
+        />
       )}
 
       {/* Habit cards */}
-      <div className="space-y-3">
-        {visible.map((h) => (
-          <HabitCard key={h.id} habit={h} log={logFor(h.id)} allLogs={logs} today={today}
-            menuOpen={menuOpenId === h.id}
-            onMenuToggle={(e) => { e.stopPropagation(); setMenuOpenId(menuOpenId === h.id ? null : h.id) }}
-            onEdit={() => { setMenuOpenId(null); setFormOpen(habitToForm(h)) }}
-            onDelete={() => { setMenuOpenId(null); deleteHabit(h.id) }}
-            onPause={() => { setMenuOpenId(null); togglePause(h) }}
-            onLog={(p) => logHabit(h.id, p)}
-            onDismissAi={() => dismissAiStarter(h.id)}
-            onGenerateAi={() => generateAiStarter(h.id)}
-            generatingAi={generatingAiFor === h.id}
-            onAddRelated={addRelatedHabit}
-          />
-        ))}
-      </div>
+      {visible.length > 0 && (
+        <section>
+          <div className="section-row">
+            <h2 className="section-header">Your habits</h2>
+          </div>
+          <div className="page-grid-2 items-start">
+            {visible.map((h) => (
+              <HabitCard key={h.id} habit={h} log={todayLogById.get(h.id)}
+                habitLogs={logsByHabit.get(h.id) ?? EMPTY_LOGS} today={today}
+                menuOpen={menuOpenId === h.id}
+                onMenuToggle={toggleMenu}
+                onEdit={editHabit}
+                onDelete={deleteHabit}
+                onPause={togglePause}
+                onLog={logHabit}
+                onDismissAi={dismissAiStarter}
+                onGenerateAi={generateAiStarter}
+                generatingAi={generatingAiFor === h.id}
+                onAddRelated={addRelatedHabit}
+              />
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* Create / Edit sheet */}
       {formOpen && (
         <HabitForm
           form={formOpen}
-          onClose={() => setFormOpen(null)}
-          onSaved={() => { setFormOpen(null); router.refresh() }}
+          onClose={closeForm}
+          onSaved={onSaved}
           userId={userId}
         />
       )}
@@ -313,76 +540,86 @@ export default function HabitsClient({ userId, habits, logs, today }: Props) {
 // ============================================================
 // HABIT CARD
 // ============================================================
-function HabitCard({ habit, log, allLogs, today, onLog, onEdit, onDelete, onPause, menuOpen, onMenuToggle, onDismissAi, onGenerateAi, generatingAi, onAddRelated }: {
+const HabitCard = memo(function HabitCard({
+  habit, log, habitLogs, today, onLog, onEdit, onDelete, onPause, menuOpen, onMenuToggle,
+  onDismissAi, onGenerateAi, generatingAi, onAddRelated,
+}: {
   habit: Habit
   log: HabitLog | undefined
-  allLogs: HabitLog[]
+  habitLogs: HabitLog[]
   today: string
-  onLog: (p: Partial<{ completed: boolean; value: number; duration_mins: number; notes: string | null; subject_delta: number }>) => void
-  onEdit: () => void
-  onDelete: () => void
-  onPause: () => void
+  onLog: (habitId: string, p: LogPayload) => void
+  onEdit: (h: Habit) => void
+  onDelete: (h: Habit) => void
+  onPause: (h: Habit) => void
   menuOpen: boolean
-  onMenuToggle: (e: React.MouseEvent) => void
-  onDismissAi: () => void
-  onGenerateAi: () => void
+  onMenuToggle: (id: string) => void
+  onDismissAi: (id: string) => void
+  onGenerateAi: (id: string) => void
   generatingAi: boolean
   onAddRelated: (h: any) => void
 }) {
   const scheduled = isScheduledToday(habit)
   const done = isCompletedToday(habit, log)
+  const habitId = habit.id
+  const log_ = useCallback((p: LogPayload) => onLog(habitId, p), [onLog, habitId])
 
   // Computed from the logs rather than read from habits.current_streak. That
   // column is only recalculated when something is logged, so after a missed day
   // it keeps showing the old streak until the next log silently corrects it.
-  const liveStreak = currentStreak(
-    habit as any,
-    allLogs.filter((l) => l.habit_id === habit.id) as any,
-    today,
+  const liveStreak = useMemo(
+    () => currentStreak(habit as any, habitLogs as any, today),
+    [habit, habitLogs, today],
   )
 
   return (
-    <div className={cn(
-      'rounded-2xl border p-4 transition-all',
-      done ? 'border-emerald-500/30 bg-emerald-500/8'
-        : habit.is_paused ? 'border-white/5 bg-white/3 opacity-60'
+    <article className={cn(
+      'min-w-0 rounded-2xl border p-4 transition-colors',
+      done ? 'border-emerald-500/30 bg-emerald-500/[0.08]'
+        : habit.is_paused ? 'border-white/[0.06] bg-white/[0.03]'
         : 'border-white/10 bg-white/5'
     )}>
       {/* Header row */}
       <div className="flex items-start gap-3">
-        <div className={cn(
-          'h-10 w-10 rounded-xl flex items-center justify-center text-xl flex-shrink-0',
-          done ? 'bg-emerald-500/20' : 'bg-white/8 border border-white/10'
+        <div aria-hidden className={cn(
+          'flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-xl text-xl',
+          done ? 'bg-emerald-500/20' : 'border border-white/10 bg-white/[0.08]',
+          habit.is_paused && 'opacity-60'
         )}>
           {habit.emoji}
         </div>
-        <div className="flex-1 min-w-0">
-          <p className={cn('font-semibold leading-tight', done ? 'text-emerald-300' : 'text-foreground')}>
+        <div className={cn('min-w-0 flex-1 pt-0.5', habit.is_paused && 'opacity-70')}>
+          <h3 className={cn('break-words text-[15px] font-semibold leading-tight', done ? 'text-emerald-300' : 'text-foreground')}>
             {habit.name}
-          </p>
-          <p className="text-xs text-muted-foreground mt-0.5 truncate">{formatSchedule(habit)}</p>
+          </h3>
+          <p className="mt-1 truncate text-xs text-muted-foreground">{formatSchedule(habit)}</p>
         </div>
         {/* Streak / done indicator */}
-        <div className="flex items-center gap-1 flex-shrink-0">
+        <div className="-mr-2 -mt-1 flex flex-shrink-0 items-center gap-1">
           {done ? (
-            <span className="text-xs font-bold text-emerald-400 flex items-center gap-1">
-              <Check size={12} /> done
+            <span className="badge badge-green">
+              <Check size={12} aria-hidden /> done
             </span>
           ) : liveStreak > 0 ? (
-            <span className="text-xs font-bold text-orange-400">🔥 {liveStreak}d</span>
+            <span className="inline-flex items-center gap-1 text-xs font-bold tabular-nums text-orange-400">
+              <Flame size={13} aria-hidden /> {liveStreak}d
+            </span>
           ) : null}
           {/* Kebab */}
           <div className="relative">
-            <button onClick={onMenuToggle}
-              className="h-7 w-7 rounded-lg flex items-center justify-center text-muted-foreground hover:text-foreground hover:bg-white/10 transition-colors">
-              <MoreVertical size={14} />
+            <button type="button"
+              onClick={(e) => { e.stopPropagation(); onMenuToggle(habitId) }}
+              aria-label={`Options for ${habit.name}`} aria-haspopup="menu" aria-expanded={menuOpen}
+              className="icon-btn">
+              <MoreVertical size={18} aria-hidden />
             </button>
             {menuOpen && (
-              <div className="absolute right-0 top-8 z-20 w-36 rounded-xl border border-white/10 bg-[#142035] shadow-xl overflow-hidden">
-                <MenuItem icon={<Pencil size={13} />} label="Edit" onClick={onEdit} />
-                <MenuItem icon={habit.is_paused ? <Play size={13} /> : <Pause size={13} />}
-                  label={habit.is_paused ? 'Resume' : 'Pause'} onClick={onPause} />
-                <MenuItem icon={<Trash2 size={13} />} label="Delete" onClick={onDelete} danger />
+              <div role="menu"
+                className="anim-fade absolute right-0 top-12 z-20 w-44 overflow-hidden rounded-xl border border-white/10 bg-popover shadow-xl">
+                <MenuItem icon={<Pencil size={16} aria-hidden />} label="Edit" onClick={() => onEdit(habit)} />
+                <MenuItem icon={habit.is_paused ? <Play size={16} aria-hidden /> : <Pause size={16} aria-hidden />}
+                  label={habit.is_paused ? 'Resume' : 'Pause'} onClick={() => onPause(habit)} />
+                <MenuItem icon={<Trash2 size={16} aria-hidden />} label="Delete" onClick={() => onDelete(habit)} danger />
               </div>
             )}
           </div>
@@ -391,87 +628,88 @@ function HabitCard({ habit, log, allLogs, today, onLog, onEdit, onDelete, onPaus
 
       {/* If not scheduled today, show small note + return */}
       {!scheduled && !habit.is_paused && (
-        <p className="mt-3 text-[11px] text-muted-foreground italic">Not scheduled today</p>
+        <p className="mt-3 text-xs italic text-muted-foreground">Not scheduled today</p>
       )}
       {habit.is_paused && (
-        <p className="mt-3 text-[11px] text-muted-foreground italic">Paused</p>
+        <p className="mt-3 text-xs italic text-muted-foreground">Paused</p>
       )}
 
       {/* Type-specific widget */}
       {scheduled && !habit.is_paused && (
         <div className="mt-3">
-          {habit.type === 'simple' && <SimpleWidget habit={habit} done={done} onLog={onLog} />}
-          {habit.type === 'counter' && <CounterWidget habit={habit} log={log} onLog={onLog} />}
-          {habit.type === 'duration' && <DurationWidget habit={habit} log={log} done={done} onLog={onLog} />}
-          {habit.type === 'subject' && <SubjectWidget habit={habit} log={log} onLog={onLog} />}
+          {habit.type === 'simple' && <SimpleWidget done={done} onLog={log_} />}
+          {habit.type === 'counter' && <CounterWidget habit={habit} log={log} onLog={log_} />}
+          {habit.type === 'duration' && <DurationWidget habit={habit} log={log} done={done} onLog={log_} />}
+          {habit.type === 'subject' && <SubjectWidget habit={habit} log={log} onLog={log_} />}
         </div>
       )}
 
       {/* Why */}
       {habit.why && (
-        <p className="mt-2 text-[11px] text-muted-foreground/70 italic">&quot;{habit.why}&quot;</p>
+        <p className="mt-3 break-words text-xs italic text-muted-foreground">&quot;{habit.why}&quot;</p>
       )}
 
       {/* Manual AI tips trigger when none yet */}
       {!habit.ai_starter_pack && (
-        <button onClick={(e) => { e.stopPropagation(); onGenerateAi() }} disabled={generatingAi}
-          className="mt-2 w-full flex items-center justify-center gap-1.5 rounded-lg border border-cyan-400/30
-                     bg-cyan-500/8 py-1.5 text-[11px] font-semibold text-cyan-300
-                     hover:bg-cyan-500/15 transition-all disabled:opacity-50">
-          {generatingAi ? <RefreshCw size={11} className="animate-spin" /> : <Sparkles size={11} />}
+        <button type="button" onClick={(e) => { e.stopPropagation(); onGenerateAi(habitId) }} disabled={generatingAi}
+          className="pressable mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-cyan-400/30
+                     bg-cyan-500/[0.08] text-[13px] font-semibold text-cyan-300 transition-colors
+                     active:bg-cyan-500/20 disabled:opacity-50">
+          {generatingAi ? <RefreshCw size={14} className="animate-spin" aria-hidden /> : <Sparkles size={14} aria-hidden />}
           {generatingAi ? 'Asking AI…' : 'Get AI tips'}
         </button>
       )}
 
       {/* AI starter pack */}
       {habit.ai_starter_pack && (
-        <div className="mt-3 rounded-xl border border-cyan-400/30 bg-gradient-to-br from-cyan-500/10 via-blue-700/5 to-transparent p-3 space-y-2">
+        <div className="mt-3 space-y-2 rounded-xl border border-cyan-400/30 bg-gradient-to-br from-cyan-500/10 via-blue-700/5 to-transparent p-3">
           <div className="flex items-start gap-2">
-            <Sparkles size={12} className="text-cyan-400 mt-0.5 flex-shrink-0" />
-            <div className="flex-1 min-w-0 space-y-1.5">
+            <Sparkles size={14} className="mt-0.5 flex-shrink-0 text-cyan-400" aria-hidden />
+            <div className="min-w-0 flex-1 space-y-2">
               {habit.ai_starter_pack.pattern_insight && (
-                <p className="text-[11px] text-foreground leading-snug">
-                  <span className="text-cyan-300 font-semibold">📊 </span>
-                  {habit.ai_starter_pack.pattern_insight}
+                <p className="flex gap-1.5 break-words text-[13px] leading-snug text-foreground">
+                  <BarChart3 size={13} className="mt-0.5 flex-shrink-0 text-cyan-300" aria-hidden />
+                  <span className="min-w-0">{habit.ai_starter_pack.pattern_insight}</span>
                 </p>
               )}
               {habit.ai_starter_pack.how_to_succeed && (
-                <p className="text-[11px] text-foreground leading-snug">
-                  <span className="text-emerald-300 font-semibold">✓ </span>
-                  {habit.ai_starter_pack.how_to_succeed}
+                <p className="flex gap-1.5 break-words text-[13px] leading-snug text-foreground">
+                  <Check size={13} className="mt-0.5 flex-shrink-0 text-emerald-300" aria-hidden />
+                  <span className="min-w-0">{habit.ai_starter_pack.how_to_succeed}</span>
                 </p>
               )}
               {habit.ai_starter_pack.best_time && (
-                <p className="text-[11px] text-foreground leading-snug">
-                  <span className="text-gold font-semibold">⏰ </span>
-                  Best time: {habit.ai_starter_pack.best_time}
+                <p className="flex gap-1.5 break-words text-[13px] leading-snug text-foreground">
+                  <Clock size={13} className="mt-0.5 flex-shrink-0 text-gold" aria-hidden />
+                  <span className="min-w-0">Best time: {habit.ai_starter_pack.best_time}</span>
                 </p>
               )}
             </div>
-            <button onClick={(e) => { e.stopPropagation(); onDismissAi() }}
-              className="h-9 w-9 rounded-lg border border-white/10 bg-white/5 hover:bg-red-500/10 hover:text-red-400 flex items-center justify-center text-muted-foreground flex-shrink-0"
+            <button type="button" onClick={(e) => { e.stopPropagation(); onDismissAi(habitId) }}
+              className="icon-btn -mr-1.5 -mt-1.5"
               aria-label="Close AI tips">
-              <X size={16} />
+              <X size={18} aria-hidden />
             </button>
           </div>
 
           {(habit.ai_starter_pack.related_habits?.length ?? 0) > 0 && (
-            <div className="space-y-1 pt-1 border-t border-white/5">
-              <p className="text-[10px] uppercase tracking-wider text-cyan-300">Stack with these</p>
+            <div className="space-y-2 border-t border-white/[0.08] pt-2">
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-cyan-300">Stack with these</p>
               {habit.ai_starter_pack.related_habits!.map((r, i) => (
-                <div key={i} className="rounded-lg border border-white/10 bg-white/5 p-2 flex items-center gap-2">
-                  <span className="text-base">{r.emoji || '⭐'}</span>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-[11px] font-semibold text-foreground truncate">{r.name}</p>
-                    <p className="text-[9px] text-muted-foreground">
+                <div key={i} className="surface-inset flex items-center gap-2.5 p-2 pl-3">
+                  <span className="text-lg" aria-hidden>{r.emoji || '⭐'}</span>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-[13px] font-semibold text-foreground">{r.name}</p>
+                    <p className="truncate text-[11px] text-muted-foreground">
                       {r.type === 'simple' ? 'Yes/No · daily'
                         : r.type === 'counter' ? `${r.target_value ?? '?'} ${r.unit ?? ''} · daily`
                         : `${r.time_target_mins ?? '?'} min · daily`}
                     </p>
                   </div>
-                  <button onClick={(e) => { e.stopPropagation(); onAddRelated(r) }}
-                    className="rounded-md bg-cyan-500 px-2 py-1 text-[9px] font-semibold text-white hover:bg-cyan-400">
-                    + Add
+                  <button type="button" onClick={(e) => { e.stopPropagation(); onAddRelated(r) }}
+                    aria-label={`Add ${r.name}`}
+                    className="btn btn-teal btn-sm min-h-[44px] flex-shrink-0">
+                    <Plus size={14} aria-hidden /> Add
                   </button>
                 </div>
               ))}
@@ -479,18 +717,18 @@ function HabitCard({ habit, log, allLogs, today, onLog, onEdit, onDelete, onPaus
           )}
         </div>
       )}
-    </div>
+    </article>
   )
-}
+})
 
 function MenuItem({ icon, label, onClick, danger }: {
   icon: React.ReactNode; label: string; onClick: () => void; danger?: boolean
 }) {
   return (
-    <button onClick={onClick}
+    <button type="button" role="menuitem" onClick={onClick}
       className={cn(
-        'w-full flex items-center gap-2.5 px-3 py-2 text-xs text-left transition-colors',
-        danger ? 'text-red-400 hover:bg-red-500/10' : 'text-foreground hover:bg-white/5'
+        'flex min-h-[44px] w-full items-center gap-3 px-3.5 text-left text-sm transition-colors',
+        danger ? 'text-red-400 active:bg-red-500/15' : 'text-foreground active:bg-white/10'
       )}>
       {icon}{label}
     </button>
@@ -501,21 +739,23 @@ function MenuItem({ icon, label, onClick, danger }: {
 // WIDGETS
 // ============================================================
 
+const DONE_BTN = 'pressable flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border text-sm font-semibold text-emerald-400 transition-colors active:bg-emerald-500/25'
+const STEP_BTN = 'pressable flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-lg text-foreground active:bg-white/10 disabled:opacity-30'
+
 // --- Simple ---
-function SimpleWidget({ habit, done, onLog }: {
-  habit: Habit; done: boolean
-  onLog: (p: any) => void
+function SimpleWidget({ done, onLog }: {
+  done: boolean
+  onLog: (p: LogPayload) => void
 }) {
   return (
-    <button
+    <button type="button"
       onClick={() => onLog({ completed: !done, value: !done ? 1 : 0 })}
-      className={cn(
-        'w-full rounded-xl py-3 text-sm font-semibold transition-all active:scale-95',
-        done
-          ? 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/20'
-          : 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 hover:bg-emerald-500/20'
+      aria-pressed={done}
+      className={cn(DONE_BTN, 'w-full px-3',
+        done ? 'border-emerald-500/30 bg-emerald-500/15' : 'border-emerald-500/20 bg-emerald-500/10'
       )}>
-      {done ? '✓ Done today — tap to undo' : 'Mark done'}
+      {done && <Check size={16} aria-hidden />}
+      {done ? 'Done today — tap to undo' : 'Mark done'}
     </button>
   )
 }
@@ -523,11 +763,13 @@ function SimpleWidget({ habit, done, onLog }: {
 // --- Counter (cells) ---
 function CounterWidget({ habit, log, onLog }: {
   habit: Habit; log: HabitLog | undefined
-  onLog: (p: any) => void
+  onLog: (p: LogPayload) => void
 }) {
   const value = log?.value ?? 0
   const target = Math.max(1, habit.target_value)
   const cellsToShow = Math.min(target, 12)
+  // Two rows past six cells, so each cell stays a comfortable tap target.
+  const columns = cellsToShow > 6 ? Math.ceil(cellsToShow / 2) : cellsToShow
   const reached = value >= target
 
   function setValue(v: number) {
@@ -537,34 +779,40 @@ function CounterWidget({ habit, log, onLog }: {
 
   return (
     <div>
-      <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${cellsToShow}, minmax(0,1fr))` }}>
+      <div className="grid gap-1.5" style={{ gridTemplateColumns: `repeat(${columns}, minmax(0,1fr))` }}>
         {Array.from({ length: cellsToShow }).map((_, i) => {
           const filled = i < value
           return (
-            <button key={i}
+            <button key={i} type="button"
               onClick={() => setValue(value === i + 1 ? i : i + 1)}
+              aria-label={`Set to ${i + 1}`} aria-pressed={filled}
               className={cn(
-                'aspect-square rounded-md border transition-all active:scale-90 flex items-center justify-center',
+                'pressable flex h-11 items-center justify-center rounded-lg border transition-colors',
                 filled
                   ? 'border-emerald-400/50 bg-emerald-500/25'
-                  : 'border-white/10 bg-white/5 hover:bg-white/10'
+                  : 'border-white/10 bg-white/5 active:bg-white/10'
               )}>
-              {filled && <span className="text-emerald-300 text-xs">✓</span>}
+              {filled && <Check size={15} className="text-emerald-300" aria-hidden />}
             </button>
           )
         })}
       </div>
-      <div className="flex items-center justify-between mt-2">
-        <span className={cn('text-xs font-semibold tabular-nums',
+      <div className="mt-2 flex items-center justify-between gap-2">
+        <span className={cn('inline-flex min-w-0 items-center gap-1 text-sm font-semibold tabular-nums',
           reached ? 'text-emerald-400' : 'text-foreground'
         )}>
-          {value} / {target} {habit.unit || ''} {reached && '✓'}
+          <span className="truncate">{value} / {target} {habit.unit || ''}</span>
+          {reached && <Check size={14} className="flex-shrink-0" aria-hidden />}
         </span>
-        <div className="flex items-center gap-1">
-          <button onClick={() => setValue(value - 1)} disabled={value === 0}
-            className="h-6 w-6 rounded-md bg-white/5 border border-white/10 text-foreground text-sm disabled:opacity-30 active:scale-90">−</button>
-          <button onClick={() => setValue(value + 1)}
-            className="h-6 w-6 rounded-md bg-white/5 border border-white/10 text-foreground text-sm active:scale-90">+</button>
+        <div className="flex flex-shrink-0 items-center gap-1.5">
+          <button type="button" onClick={() => setValue(value - 1)} disabled={value === 0}
+            aria-label="Decrease" className={cn(STEP_BTN, 'border border-white/10 bg-white/5')}>
+            <Minus size={16} aria-hidden />
+          </button>
+          <button type="button" onClick={() => setValue(value + 1)}
+            aria-label="Increase" className={cn(STEP_BTN, 'border border-white/10 bg-white/5')}>
+            <Plus size={16} aria-hidden />
+          </button>
         </div>
       </div>
     </div>
@@ -574,7 +822,7 @@ function CounterWidget({ habit, log, onLog }: {
 // --- Duration ---
 function DurationWidget({ habit, log, done, onLog }: {
   habit: Habit; log: HabitLog | undefined; done: boolean
-  onLog: (p: any) => void
+  onLog: (p: LogPayload) => void
 }) {
   const target = habit.time_target_mins || 30
   const [mins, setMins] = useState<number>(log?.duration_mins ?? target)
@@ -591,23 +839,27 @@ function DurationWidget({ habit, log, done, onLog }: {
 
   return (
     <div className="flex items-stretch gap-2">
-      <div className="flex items-center gap-1.5 rounded-xl border border-white/10 bg-white/5 px-2 flex-1">
-        <button onClick={() => setMins(Math.max(0, mins - 5))}
-          className="h-7 w-7 rounded-md hover:bg-white/10 text-foreground text-base active:scale-90">−</button>
-        <input type="number" value={mins} min={0} max={600}
+      <div className="surface-inset flex min-w-0 flex-1 items-center gap-1 px-0.5">
+        <button type="button" onClick={() => setMins(Math.max(0, mins - 5))}
+          aria-label="Subtract 5 minutes" className={STEP_BTN}>
+          <Minus size={16} aria-hidden />
+        </button>
+        <input type="number" inputMode="numeric" value={mins} min={0} max={600}
+          aria-label="Minutes"
           onChange={(e) => setMins(Math.max(0, Number(e.target.value) || 0))}
-          className="flex-1 bg-transparent text-center text-base font-bold tabular-nums outline-none" />
-        <span className="text-xs text-muted-foreground pr-1">min</span>
-        <button onClick={() => setMins(mins + 5)}
-          className="h-7 w-7 rounded-md hover:bg-white/10 text-foreground text-base active:scale-90">+</button>
+          className="w-10 min-w-0 flex-1 bg-transparent text-center text-base font-bold tabular-nums outline-none" />
+        <span className="text-xs text-muted-foreground">min</span>
+        <button type="button" onClick={() => setMins(mins + 5)}
+          aria-label="Add 5 minutes" className={STEP_BTN}>
+          <Plus size={16} aria-hidden />
+        </button>
       </div>
-      <button onClick={save}
-        className={cn('rounded-xl px-4 text-sm font-semibold transition-all active:scale-95',
-          done
-            ? 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-400'
-            : 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 hover:bg-emerald-500/20'
+      <button type="button" onClick={save}
+        className={cn(DONE_BTN, 'flex-shrink-0 px-4',
+          done ? 'border-emerald-500/30 bg-emerald-500/15' : 'border-emerald-500/20 bg-emerald-500/10'
         )}>
-        {done ? '✓ Saved' : 'Done'}
+        {done && <Check size={16} aria-hidden />}
+        {done ? 'Saved' : 'Done'}
       </button>
     </div>
   )
@@ -616,7 +868,7 @@ function DurationWidget({ habit, log, done, onLog }: {
 // --- Subject ---
 function SubjectWidget({ habit, log, onLog }: {
   habit: Habit; log: HabitLog | undefined
-  onLog: (p: any) => void
+  onLog: (p: LogPayload) => void
 }) {
   const todayDelta = log?.value ?? 0
   const [delta, setDelta] = useState<number>(todayDelta)
@@ -634,60 +886,65 @@ function SubjectWidget({ habit, log, onLog }: {
   }
 
   return (
-    <div className="rounded-xl border border-white/10 bg-white/3 p-3 space-y-3">
+    <div className="surface-inset space-y-3 p-3">
       {/* Subject header */}
       <div>
-        <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-          {finished ? 'Finished 🏆' : 'Currently'}
+        <p className="flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+          {finished ? 'Finished' : 'Currently'}
+          {finished && <Trophy size={12} className="text-gold" aria-hidden />}
         </p>
-        <p className="font-bold text-foreground text-sm leading-snug">{habit.subject_name || '—'}</p>
+        <p className="break-words text-sm font-bold leading-snug text-foreground">{habit.subject_name || '—'}</p>
       </div>
 
       {/* Progress bar */}
       {total > 0 && (
         <div>
-          <div className="flex items-center justify-between text-xs mb-1">
-            <span className="text-muted-foreground tabular-nums">
+          <div className="mb-1.5 flex items-center justify-between gap-2 text-xs">
+            <span className="truncate tabular-nums text-muted-foreground">
               {position} / {total} {unit}
             </span>
             <span className={cn('font-semibold tabular-nums',
               finished ? 'text-emerald-400' : 'text-gold'
             )}>{Math.round(pct)}%</span>
           </div>
-          <div className="h-2 w-full rounded-full bg-white/10 overflow-hidden">
-            <div className={cn('h-full rounded-full transition-all',
-              finished ? 'bg-emerald-400' : 'bg-gradient-to-r from-gold/80 to-gold'
-            )} style={{ width: `${pct}%` }} />
+          <div className="progress-track h-2">
+            <div className="progress-fill" style={{ width: `${pct}%`, ...(finished ? { background: '#34d399' } : null) }} />
           </div>
         </div>
       )}
 
       {/* Today's delta entry */}
       {!finished && (
-        <div className="flex items-stretch gap-2 pt-1">
-          <div className="flex items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-1.5 flex-1">
-            <button onClick={() => setDelta(Math.max(0, delta - 1))}
-              className="h-7 w-7 rounded-md hover:bg-white/10 text-foreground text-base active:scale-90">−</button>
-            <input type="number" value={delta} min={0} max={remaining || 9999}
-              onChange={(e) => setDelta(Math.max(0, Number(e.target.value) || 0))}
-              className="flex-1 bg-transparent text-center text-base font-bold tabular-nums outline-none w-10" />
-            <span className="text-[10px] text-muted-foreground pr-1">{unit}/today</span>
-            <button onClick={() => setDelta(delta + 1)}
-              className="h-7 w-7 rounded-md hover:bg-white/10 text-foreground text-base active:scale-90">+</button>
+        <div>
+          <p className="mb-1.5 text-xs text-muted-foreground">{unit}/today</p>
+          <div className="flex items-stretch gap-2">
+            <div className="flex min-w-0 flex-1 items-center gap-1 rounded-xl border border-white/10 bg-white/5 px-0.5">
+              <button type="button" onClick={() => setDelta(Math.max(0, delta - 1))}
+                aria-label="Decrease" className={STEP_BTN}>
+                <Minus size={16} aria-hidden />
+              </button>
+              <input type="number" inputMode="numeric" value={delta} min={0} max={remaining || 9999}
+                aria-label={`${unit} today`}
+                onChange={(e) => setDelta(Math.max(0, Number(e.target.value) || 0))}
+                className="w-10 min-w-0 flex-1 bg-transparent text-center text-base font-bold tabular-nums outline-none" />
+              <button type="button" onClick={() => setDelta(delta + 1)}
+                aria-label="Increase" className={STEP_BTN}>
+                <Plus size={16} aria-hidden />
+              </button>
+            </div>
+            <button type="button" onClick={save}
+              className={cn(DONE_BTN, 'flex-shrink-0 px-4 tabular-nums',
+                todayDelta > 0 ? 'border-emerald-500/30 bg-emerald-500/15' : 'border-emerald-500/20 bg-emerald-500/10'
+              )}>
+              {todayDelta > 0 && <Check size={16} aria-hidden />}
+              {todayDelta > 0 ? `+${todayDelta}` : 'Done'}
+            </button>
           </div>
-          <button onClick={save}
-            className={cn('rounded-xl px-3 text-sm font-semibold transition-all active:scale-95',
-              todayDelta > 0
-                ? 'bg-emerald-500/15 border border-emerald-500/30 text-emerald-400'
-                : 'bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 hover:bg-emerald-500/20'
-            )}>
-            {todayDelta > 0 ? `✓ +${todayDelta}` : 'Done'}
-          </button>
         </div>
       )}
 
       {todayDelta > 0 && !finished && (
-        <p className="text-[11px] text-emerald-400/80">+{todayDelta} {unit} logged today</p>
+        <p className="text-xs tabular-nums text-emerald-400">+{todayDelta} {unit} logged today</p>
       )}
     </div>
   )
@@ -696,6 +953,10 @@ function SubjectWidget({ habit, log, onLog }: {
 // ============================================================
 // CREATE / EDIT FORM
 // ============================================================
+const OPTION_BTN = 'pressable flex min-h-[44px] items-center justify-center rounded-xl border text-sm font-semibold transition-colors'
+const OPTION_OFF = 'border-white/10 bg-white/5 text-muted-foreground'
+const OPTION_GOLD = 'border-gold/60 bg-gold/15 text-gold'
+
 function HabitForm({ form, onClose, onSaved, userId }: {
   form: FormState
   onClose: () => void
@@ -706,10 +967,9 @@ function HabitForm({ form, onClose, onSaved, userId }: {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const isEdit = !!f.id
-  useBodyScrollLock(true)
 
   async function save() {
-    if (!f.name.trim()) return
+    if (!f.name.trim() || saving) return
     setSaving(true)
     setError(null)
     const payload: any = {
@@ -774,205 +1034,197 @@ function HabitForm({ form, onClose, onSaved, userId }: {
   }
 
   return (
-    <div className="modal-overlay items-end sm:items-center"
-      onClick={onClose}>
-      <div className="modal-sheet flex flex-col"
-        onClick={(e) => e.stopPropagation()}>
-        <div className="modal-sheet-scroll flex-1">
-        {/* Header */}
-        <div className="sticky top-0 bg-[#0f2235] border-b border-white/10 px-5 py-4 flex items-center justify-between">
-          <p className="font-bold text-foreground">{isEdit ? 'Edit habit' : 'New habit'}</p>
-          <button onClick={onClose} className="h-8 w-8 rounded-lg hover:bg-white/10 flex items-center justify-center">
-            <X size={16} className="text-muted-foreground" />
+    <Sheet
+      open
+      onClose={onClose}
+      title={isEdit ? 'Edit habit' : 'New habit'}
+      footer={
+        <>
+          <button type="button" onClick={onClose} className="btn btn-secondary flex-1">
+            Cancel
           </button>
-        </div>
-
-        <div className="p-5 space-y-5">
-          {/* Emoji + Name */}
+          <button type="button" onClick={save} disabled={!f.name.trim() || saving}
+            className="btn btn-gold flex-[2]">
+            {saving ? 'Saving…' : isEdit ? 'Save changes' : 'Create habit'}
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-5">
+        {/* Emoji + Name */}
+        <div>
+          <label htmlFor="habit-name" className="field-label">Name</label>
           <div className="flex gap-2">
             <input value={f.emoji} onChange={(e) => setF({ ...f, emoji: e.target.value })}
-              maxLength={2} className="log-input w-14 text-center text-2xl" />
-            <input value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })}
-              placeholder="Habit name (e.g. Read fiction)" className="log-input flex-1" />
+              maxLength={2} aria-label="Emoji"
+              className="log-input w-14 flex-shrink-0 px-0 text-center text-2xl" />
+            <input id="habit-name" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })}
+              placeholder="Habit name (e.g. Read fiction)" autoComplete="off"
+              className="log-input min-w-0 flex-1" />
           </div>
+        </div>
 
-          {/* Type selector */}
-          <div>
-            <label className="section-header mb-2 block">Type</label>
-            <div className="grid grid-cols-2 gap-2">
-              {(Object.keys(TYPE_META) as HabitType[]).map((t) => (
-                <button key={t} onClick={() => setF({ ...f, type: t })}
-                  className={cn('rounded-xl border p-3 text-left transition-all',
-                    f.type === t
-                      ? 'border-primary bg-primary/15'
-                      : 'border-white/10 bg-white/5 hover:border-white/20'
+        {/* Type selector */}
+        <div>
+          <p className="field-label" id="habit-type-label">Type</p>
+          <div className="grid grid-cols-2 gap-2" role="group" aria-labelledby="habit-type-label">
+            {(Object.keys(TYPE_META) as HabitType[]).map((t) => {
+              const Icon = TYPE_META[t].icon
+              const sel = f.type === t
+              return (
+                <button key={t} type="button" onClick={() => setF({ ...f, type: t })} aria-pressed={sel}
+                  className={cn('pressable min-w-0 rounded-xl border p-3 text-left transition-colors',
+                    sel ? 'border-gold/60 bg-gold/10' : 'border-white/10 bg-white/5'
                   )}>
-                  <p className="text-base">{TYPE_META[t].emoji} <span className="font-semibold text-foreground text-sm">{TYPE_META[t].label}</span></p>
-                  <p className="text-[10px] text-muted-foreground mt-0.5 leading-tight">{TYPE_META[t].hint}</p>
+                  <span className="flex items-center gap-2">
+                    <Icon size={16} className={sel ? 'text-gold' : 'text-muted-foreground'} aria-hidden />
+                    <span className="text-sm font-semibold text-foreground">{TYPE_META[t].label}</span>
+                  </span>
+                  <span className="mt-1 block text-xs leading-snug text-muted-foreground">{TYPE_META[t].hint}</span>
                 </button>
-              ))}
+              )
+            })}
+          </div>
+        </div>
+
+        {/* Type-specific config */}
+        {f.type === 'counter' && (
+          <div className="grid grid-cols-2 gap-2">
+            <div className="min-w-0">
+              <label htmlFor="habit-target" className="field-label">Daily target</label>
+              <input id="habit-target" type="number" inputMode="numeric" min={1} value={f.target_value}
+                onChange={(e) => setF({ ...f, target_value: Math.max(1, Number(e.target.value) || 1) })}
+                className="log-input" />
+            </div>
+            <div className="min-w-0">
+              <label htmlFor="habit-unit" className="field-label">Unit</label>
+              <input id="habit-unit" value={f.unit} placeholder="glasses, pages…"
+                onChange={(e) => setF({ ...f, unit: e.target.value })} className="log-input" />
             </div>
           </div>
+        )}
 
-          {/* Type-specific config */}
-          {f.type === 'counter' && (
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="section-header mb-1 block">Daily target</label>
-                <input type="number" min={1} value={f.target_value}
-                  onChange={(e) => setF({ ...f, target_value: Math.max(1, Number(e.target.value) || 1) })}
-                  className="log-input" />
-              </div>
-              <div>
-                <label className="section-header mb-1 block">Unit</label>
-                <input value={f.unit} placeholder="glasses, pages…"
-                  onChange={(e) => setF({ ...f, unit: e.target.value })} className="log-input" />
-              </div>
-            </div>
-          )}
+        {f.type === 'duration' && (
+          <div>
+            <label htmlFor="habit-time" className="field-label tabular-nums">Time target — {f.time_target_mins} min</label>
+            <input id="habit-time" type="range" min={5} max={240} step={5} value={f.time_target_mins || 30}
+              onChange={(e) => setF({ ...f, time_target_mins: Number(e.target.value) })}
+              className="h-11 w-full" style={{ accentColor: '#C9A227' }} />
+          </div>
+        )}
 
-          {f.type === 'duration' && (
+        {f.type === 'subject' && (
+          <div className="space-y-3">
             <div>
-              <label className="section-header mb-1 block">Time target — {f.time_target_mins} min</label>
-              <input type="range" min={5} max={240} step={5} value={f.time_target_mins || 30}
-                onChange={(e) => setF({ ...f, time_target_mins: Number(e.target.value) })}
-                className="w-full" />
-            </div>
-          )}
-
-          {f.type === 'subject' && (
-            <div className="space-y-2">
-              <input value={f.subject_name} onChange={(e) => setF({ ...f, subject_name: e.target.value })}
+              <label htmlFor="habit-subject" className="field-label">Subject</label>
+              <input id="habit-subject" value={f.subject_name} onChange={(e) => setF({ ...f, subject_name: e.target.value })}
                 placeholder="Subject (e.g. Atomic Habits — James Clear)" className="log-input" />
-              <div className="grid grid-cols-3 gap-2">
-                <div>
-                  <label className="section-header mb-1 block">Now at</label>
-                  <input type="number" min={0} value={f.subject_position}
-                    onChange={(e) => setF({ ...f, subject_position: Math.max(0, Number(e.target.value) || 0) })}
-                    className="log-input" />
-                </div>
-                <div>
-                  <label className="section-header mb-1 block">Total</label>
-                  <input type="number" min={1} value={f.subject_total}
-                    onChange={(e) => setF({ ...f, subject_total: Math.max(0, Number(e.target.value) || 0) })}
-                    className="log-input" />
-                </div>
-                <div>
-                  <label className="section-header mb-1 block">Unit</label>
-                  <input value={f.subject_unit} placeholder="pages"
-                    onChange={(e) => setF({ ...f, subject_unit: e.target.value })} className="log-input" />
-                </div>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <div className="min-w-0">
+                <label htmlFor="habit-pos" className="field-label">Now at</label>
+                <input id="habit-pos" type="number" inputMode="numeric" min={0} value={f.subject_position}
+                  onChange={(e) => setF({ ...f, subject_position: Math.max(0, Number(e.target.value) || 0) })}
+                  className="log-input px-3" />
               </div>
+              <div className="min-w-0">
+                <label htmlFor="habit-total" className="field-label">Total</label>
+                <input id="habit-total" type="number" inputMode="numeric" min={1} value={f.subject_total}
+                  onChange={(e) => setF({ ...f, subject_total: Math.max(0, Number(e.target.value) || 0) })}
+                  className="log-input px-3" />
+              </div>
+              <div className="min-w-0">
+                <label htmlFor="habit-sunit" className="field-label">Unit</label>
+                <input id="habit-sunit" value={f.subject_unit} placeholder="pages"
+                  onChange={(e) => setF({ ...f, subject_unit: e.target.value })} className="log-input px-3" />
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Schedule */}
+        <div>
+          <p className="field-label" id="habit-schedule-label">Schedule</p>
+          <div className="grid grid-cols-3 gap-2" role="group" aria-labelledby="habit-schedule-label">
+            {(['daily', 'weekdays', 'per_week'] as ScheduleKind[]).map((k) => (
+              <button key={k} type="button" onClick={() => setF({ ...f, schedule_kind: k })}
+                aria-pressed={f.schedule_kind === k}
+                className={cn(OPTION_BTN, 'px-1 text-[13px]', f.schedule_kind === k ? OPTION_GOLD : OPTION_OFF)}>
+                {k === 'daily' ? 'Daily' : k === 'weekdays' ? 'Specific days' : 'X / week'}
+              </button>
+            ))}
+          </div>
+
+          {f.schedule_kind === 'weekdays' && (
+            <div className="mt-2 grid grid-cols-7 gap-1">
+              {WEEKDAY_CODES.map((d) => {
+                const sel = f.schedule_days.includes(d)
+                return (
+                  <button key={d} type="button" aria-pressed={sel}
+                    onClick={() => setF({
+                      ...f,
+                      schedule_days: sel
+                        ? f.schedule_days.filter((x) => x !== d)
+                        : [...f.schedule_days, d],
+                    })}
+                    className={cn(OPTION_BTN, 'rounded-lg text-xs', sel ? OPTION_GOLD : OPTION_OFF)}>
+                    {WEEKDAY_LABEL[d]}
+                  </button>
+                )
+              })}
             </div>
           )}
 
-          {/* Schedule */}
-          <div>
-            <label className="section-header mb-2 block">Schedule</label>
-            <div className="grid grid-cols-3 gap-2 mb-2">
-              {(['daily', 'weekdays', 'per_week'] as ScheduleKind[]).map((k) => (
-                <button key={k} onClick={() => setF({ ...f, schedule_kind: k })}
-                  className={cn('rounded-xl border py-2.5 text-xs font-semibold transition-all',
-                    f.schedule_kind === k
-                      ? 'border-primary bg-primary/15 text-primary'
-                      : 'border-white/10 bg-white/5 text-muted-foreground hover:border-white/20'
-                  )}>
-                  {k === 'daily' ? 'Daily' : k === 'weekdays' ? 'Specific days' : 'X / week'}
-                </button>
-              ))}
-            </div>
-
-            {f.schedule_kind === 'weekdays' && (
-              <div className="flex flex-wrap gap-1.5">
-                {WEEKDAY_CODES.map((d) => {
-                  const sel = f.schedule_days.includes(d)
-                  return (
-                    <button key={d}
-                      onClick={() => setF({
-                        ...f,
-                        schedule_days: sel
-                          ? f.schedule_days.filter((x) => x !== d)
-                          : [...f.schedule_days, d],
-                      })}
-                      className={cn('rounded-lg border px-3 py-1.5 text-xs font-medium transition-all',
-                        sel
-                          ? 'border-gold bg-gold/15 text-gold'
-                          : 'border-white/10 bg-white/5 text-muted-foreground hover:border-white/20'
-                      )}>
-                      {WEEKDAY_LABEL[d]}
-                    </button>
-                  )
-                })}
-              </div>
-            )}
-
-            {f.schedule_kind === 'per_week' && (
-              <div>
-                <label className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1 block">
-                  {f.weekly_target}× per week
-                </label>
-                <input type="range" min={1} max={7} step={1} value={f.weekly_target}
-                  onChange={(e) => setF({ ...f, weekly_target: Number(e.target.value) })}
-                  className="w-full" />
-              </div>
-            )}
-          </div>
-
-          {/* Reminder */}
-          <div>
-            <label className="section-header mb-1 block flex items-center gap-1">
-              <Bell size={11} /> Reminder (optional)
-            </label>
-            <input type="time" value={f.reminder_time}
-              onChange={(e) => setF({ ...f, reminder_time: e.target.value })}
-              className="log-input" />
-          </div>
-
-          {/* Score weight */}
-          <div>
-            <label className="section-header mb-2 block">Score weight</label>
-            <div className="flex gap-1.5">
-              {[1, 2, 3, 4, 5].map((w) => (
-                <button key={w} onClick={() => setF({ ...f, score_weight: w })}
-                  className={cn('flex-1 rounded-lg border py-2 text-sm font-bold transition-all',
-                    f.score_weight === w
-                      ? 'border-gold bg-gold/15 text-gold'
-                      : 'border-white/10 bg-white/5 text-muted-foreground hover:border-white/20'
-                  )}>
-                  {w}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Why (motivation) */}
-          <div>
-            <label className="section-header mb-1 block">Why this habit (optional)</label>
-            <input value={f.why} onChange={(e) => setF({ ...f, why: e.target.value })}
-              placeholder="e.g. Become a faster reader" className="log-input" />
-          </div>
-
-          {error && (
-            <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-400">
-              <p className="font-semibold mb-1">Couldn&apos;t save</p>
-              <p className="text-red-300/80">{error}</p>
+          {f.schedule_kind === 'per_week' && (
+            <div className="mt-3">
+              <label htmlFor="habit-weekly" className="field-label tabular-nums">
+                {f.weekly_target}× per week
+              </label>
+              <input id="habit-weekly" type="range" min={1} max={7} step={1} value={f.weekly_target}
+                onChange={(e) => setF({ ...f, weekly_target: Number(e.target.value) })}
+                className="h-11 w-full" style={{ accentColor: '#C9A227' }} />
             </div>
           )}
+        </div>
 
-          <div className="flex gap-2 pt-2">
-            <button onClick={onClose}
-              className="flex-1 rounded-xl border border-white/10 py-3 text-sm text-muted-foreground hover:bg-white/5">
-              Cancel
-            </button>
-            <button onClick={save} disabled={!f.name.trim() || saving}
-              className="flex-[2] rounded-xl bg-primary py-3 text-sm font-semibold text-white
-                         hover:bg-teal-light transition-all disabled:opacity-40 active:scale-95">
-              {saving ? 'Saving…' : isEdit ? 'Save changes' : 'Create habit'}
-            </button>
+        {/* Reminder */}
+        <div>
+          <label htmlFor="habit-reminder" className="field-label flex items-center gap-1.5">
+            <Bell size={13} aria-hidden /> Reminder (optional)
+          </label>
+          <input id="habit-reminder" type="time" value={f.reminder_time}
+            onChange={(e) => setF({ ...f, reminder_time: e.target.value })}
+            className="log-input" />
+        </div>
+
+        {/* Score weight */}
+        <div>
+          <p className="field-label" id="habit-weight-label">Score weight</p>
+          <div className="grid grid-cols-5 gap-2" role="group" aria-labelledby="habit-weight-label">
+            {[1, 2, 3, 4, 5].map((w) => (
+              <button key={w} type="button" onClick={() => setF({ ...f, score_weight: w })}
+                aria-pressed={f.score_weight === w}
+                className={cn(OPTION_BTN, 'tabular-nums', f.score_weight === w ? OPTION_GOLD : OPTION_OFF)}>
+                {w}
+              </button>
+            ))}
           </div>
         </div>
+
+        {/* Why (motivation) */}
+        <div>
+          <label htmlFor="habit-why" className="field-label">Why this habit (optional)</label>
+          <input id="habit-why" value={f.why} onChange={(e) => setF({ ...f, why: e.target.value })}
+            placeholder="e.g. Become a faster reader" className="log-input" />
         </div>
+
+        {error && (
+          <div className="notice notice-error flex-col gap-1" role="alert">
+            <p className="font-semibold">Couldn&apos;t save</p>
+            <p className="break-words">{error}</p>
+          </div>
+        )}
       </div>
-    </div>
+    </Sheet>
   )
 }

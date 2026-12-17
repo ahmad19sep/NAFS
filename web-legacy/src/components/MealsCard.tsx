@@ -1,15 +1,16 @@
 'use client'
 
-import { useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Plus, X, Search, Utensils } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import Sheet from '@/components/ui/Sheet'
 import {
-  type Meal, type MealItem, type FoodOption,
+  type Meal, type FoodOption,
   CORE_MEALS, EXTRA_MEAL_PRESETS, FOOD_CATEGORIES,
   makeId, isCoreMeal, mealsEaten, searchFood,
 } from '@/lib/food'
 
-export default function MealsCard({ meals, onChange }: {
+function MealsCard({ meals, onChange }: {
   meals: Meal[]
   onChange: (next: Meal[]) => void
 }) {
@@ -39,18 +40,21 @@ export default function MealsCard({ meals, onChange }: {
     onChange(meals.filter((m) => m.id !== mealId))
   }
 
+  const closePicker = useCallback(() => setPickerFor(null), [])
+
   return (
-    <div className="nafs-card p-5">
+    <section className="nafs-card p-4 sm:p-5" aria-labelledby="meals-title">
       {/* Header */}
-      <div className="flex items-center gap-3 mb-4">
-        <div className="h-9 w-9 rounded-xl border border-orange-400/20 bg-orange-500/10 flex items-center justify-center">
-          <Utensils size={16} className={eaten > 0 ? 'text-orange-400' : 'text-muted-foreground'} />
+      <div className="mb-4 flex items-center gap-3">
+        <span className={cn('icon-tile border-orange-400/20 bg-orange-500/10',
+          eaten > 0 ? 'text-orange-400' : 'text-muted-foreground')} aria-hidden>
+          <Utensils size={18} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <h2 id="meals-title" className="section-title">Meals</h2>
+          <p className="mt-0.5 truncate text-xs text-muted-foreground">what you ate today</p>
         </div>
-        <div className="flex-1 min-w-0">
-          <p className="text-[15px] font-semibold text-foreground leading-tight">Meals</p>
-          <p className="text-[11px] text-muted-foreground mt-0.5">what you ate today</p>
-        </div>
-        <p className="tabular-nums text-right">
+        <p className="flex-shrink-0 text-right tabular-nums">
           <span className={cn('text-2xl font-semibold', eaten > 0 ? 'text-orange-400' : 'text-foreground')}>
             {eaten}
           </span>
@@ -63,46 +67,44 @@ export default function MealsCard({ meals, onChange }: {
           <div key={meal.id} className={cn('rounded-xl border p-3 transition-colors',
             meal.items.length > 0
               ? 'border-orange-400/25 bg-orange-500/[0.07]'
-              : 'border-white/10 bg-white/5'
+              : 'border-white/[0.06] bg-white/[0.04]'
           )}>
-            <div className="flex items-center gap-2 mb-2">
-              <span className="text-base">{meal.emoji}</span>
-              <p className="flex-1 text-sm font-semibold text-foreground">{meal.label}</p>
+            <div className="mb-2 flex min-h-[28px] items-center gap-2">
+              <span className="text-base" aria-hidden>{meal.emoji}</span>
+              <p className="min-w-0 flex-1 truncate text-[15px] font-semibold text-foreground">{meal.label}</p>
               {meal.items.length > 0 && (
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-orange-300">
+                <span className="badge flex-shrink-0 bg-orange-500/15 text-orange-300">
                   {meal.items.length} item{meal.items.length === 1 ? '' : 's'}
                 </span>
               )}
               {/* Breakfast, lunch and dinner are permanent */}
               {!isCoreMeal(meal.key) && (
-                <button onClick={() => removeMeal(meal.id)} aria-label={`Remove ${meal.label}`}
-                  className="h-6 w-6 rounded-md flex items-center justify-center text-muted-foreground/40 hover:text-red-400 hover:bg-red-500/10 transition-colors">
-                  <X size={11} />
+                <button type="button" onClick={() => removeMeal(meal.id)} aria-label={`Remove ${meal.label}`}
+                  className="icon-btn -my-2 -mr-2 active:text-red-300">
+                  <X size={16} aria-hidden />
                 </button>
               )}
             </div>
 
             {meal.items.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 mb-2">
+              <ul className="mb-2 flex flex-wrap gap-1.5">
                 {meal.items.map((item) => (
-                  <span key={item.id}
-                    className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.07] py-1 pl-2 pr-1 text-xs text-foreground">
-                    <span>{item.emoji}</span>
-                    {item.name}
-                    <button onClick={() => removeItem(meal.id, item.id)} aria-label={`Remove ${item.name}`}
-                      className="h-4 w-4 rounded-full flex items-center justify-center text-muted-foreground/60 hover:text-red-400 hover:bg-red-500/15 transition-colors">
-                      <X size={9} />
+                  <li key={item.id}
+                    className="inline-flex min-h-[36px] max-w-full items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.07] pl-3 text-[13px] text-foreground">
+                    <span aria-hidden>{item.emoji}</span>
+                    <span className="min-w-0 truncate">{item.name}</span>
+                    <button type="button" onClick={() => removeItem(meal.id, item.id)} aria-label={`Remove ${item.name}`}
+                      className="pressable relative flex h-9 w-9 flex-shrink-0 items-center justify-center rounded-full text-muted-foreground after:absolute after:-inset-1 after:content-[''] active:bg-red-500/15 active:text-red-300">
+                      <X size={14} aria-hidden />
                     </button>
-                  </span>
+                  </li>
                 ))}
-              </div>
+              </ul>
             )}
 
-            <button onClick={() => setPickerFor(meal.id)}
-              className="w-full rounded-lg border border-dashed border-white/15 py-2 text-[11px] font-semibold
-                         text-muted-foreground hover:text-orange-300 hover:border-orange-400/40 transition-all active:scale-95
-                         flex items-center justify-center gap-1">
-              <Plus size={11} />
+            <button type="button" onClick={() => setPickerFor(meal.id)}
+              className="btn btn-ghost btn-block border border-dashed border-white/15 text-[13px]">
+              <Plus size={15} aria-hidden />
               {meal.items.length === 0 ? 'Add food' : 'Add more'}
             </button>
           </div>
@@ -111,29 +113,27 @@ export default function MealsCard({ meals, onChange }: {
 
       {/* Extra meals */}
       {showAddMeal ? (
-        <div className="mt-2.5 rounded-xl border border-white/10 bg-white/5 p-3">
-          <div className="flex items-center justify-between mb-2">
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">Add another meal</p>
-            <button onClick={() => setShowAddMeal(false)} className="text-muted-foreground/60 hover:text-foreground">
-              <X size={12} />
+        <div className="surface-inset anim-fade mt-2.5 p-3">
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <p className="section-header">Add another meal</p>
+            <button type="button" onClick={() => setShowAddMeal(false)} aria-label="Close"
+              className="icon-btn -my-1 -mr-2">
+              <X size={16} aria-hidden />
             </button>
           </div>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex flex-wrap gap-2">
             {EXTRA_MEAL_PRESETS.map((p) => (
-              <button key={p.key} onClick={() => addMeal(p)}
-                className="flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1.5
-                           text-xs font-medium text-foreground hover:border-orange-400/40 hover:bg-orange-500/10 transition-all active:scale-95">
-                <span>{p.emoji}</span>{p.label}
+              <button key={p.key} type="button" onClick={() => addMeal(p)}
+                className="chip min-h-[44px] text-foreground">
+                <span aria-hidden>{p.emoji}</span>{p.label}
               </button>
             ))}
           </div>
         </div>
       ) : (
-        <button onClick={() => setShowAddMeal(true)}
-          className="mt-2.5 w-full rounded-xl border border-dashed border-white/15 py-3 text-xs font-semibold
-                     text-muted-foreground hover:text-orange-300 hover:border-orange-400/40 transition-all active:scale-95
-                     flex items-center justify-center gap-1.5">
-          <Plus size={13} /> Add another meal
+        <button type="button" onClick={() => setShowAddMeal(true)}
+          className="btn btn-ghost btn-block mt-2.5 border border-dashed border-white/15">
+          <Plus size={16} aria-hidden /> Add another meal
         </button>
       )}
 
@@ -141,12 +141,16 @@ export default function MealsCard({ meals, onChange }: {
         <FoodPicker
           mealLabel={meals.find((m) => m.id === pickerFor)?.label ?? 'meal'}
           onPick={(food) => addItem(pickerFor, food)}
-          onClose={() => setPickerFor(null)}
+          onClose={closePicker}
         />
       )}
-    </div>
+    </section>
   )
 }
+
+// The health page re-renders on every keystroke in its other fields; meals only
+// need to follow their own data.
+export default memo(MealsCard)
 
 // ============================================================
 // Food picker — search the menu, or add anything not in it
@@ -159,6 +163,9 @@ function FoodPicker({ mealLabel, onPick, onClose }: {
   const [query, setQuery] = useState('')
   const [category, setCategory] = useState<string | null>(null)
   const [justAdded, setJustAdded] = useState<string | null>(null)
+  const timer = useRef<number | null>(null)
+
+  useEffect(() => () => { if (timer.current) window.clearTimeout(timer.current) }, [])
 
   const results = useMemo(() => searchFood(query, category), [query, category])
   const typed = query.trim()
@@ -170,96 +177,70 @@ function FoodPicker({ mealLabel, onPick, onClose }: {
     onPick(food)
     setJustAdded(food.name)
     setQuery('')
-    window.setTimeout(() => setJustAdded(null), 1200)
+    if (timer.current) window.clearTimeout(timer.current)
+    timer.current = window.setTimeout(() => setJustAdded(null), 1200)
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex flex-col justify-end bg-black/60 backdrop-blur-sm"
-      onClick={onClose}>
-      <div className="max-h-[85vh] rounded-t-3xl border-t border-white/10 bg-[#0E1A2B] flex flex-col animate-slide-up"
-        onClick={(e) => e.stopPropagation()}>
-
-        {/* Header */}
-        <div className="flex items-center gap-3 px-4 pt-4 pb-3 flex-shrink-0">
-          <div className="flex-1 min-w-0">
-            <p className="text-sm font-bold text-foreground">Add to {mealLabel}</p>
-            <p className="text-[11px] text-muted-foreground mt-0.5">
-              {justAdded ? `Added ${justAdded} ✓` : 'Tap to add — keep tapping for more'}
-            </p>
-          </div>
-          <button onClick={onClose}
-            className="h-8 w-8 rounded-lg border border-white/10 bg-white/5 flex items-center justify-center
-                       text-muted-foreground hover:text-foreground transition-colors">
-            <X size={15} />
+    <Sheet open onClose={onClose} title={`Add to ${mealLabel}`}
+      className="h-[85dvh] sm:h-[640px] sm:max-w-lg"
+      footer={<button type="button" onClick={onClose} className="btn btn-gold btn-block">Done</button>}>
+      {/* Search + categories stay pinned while results scroll */}
+      <div className="sticky top-0 z-10 -mx-5 bg-popover px-5 pb-3">
+        <p className={cn('mb-2.5 text-[13px]', justAdded ? 'font-medium text-emerald-300' : 'text-muted-foreground')}
+          role="status" aria-live="polite">
+          {justAdded ? `Added ${justAdded}` : 'Tap to add — keep tapping for more'}
+        </p>
+        <div className="relative">
+          <Search size={16} aria-hidden
+            className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" />
+          <input value={query} onChange={(e) => setQuery(e.target.value)}
+            type="search" enterKeyHint="search" autoComplete="off" autoCorrect="off"
+            placeholder="Search naan, biryani, chai…" aria-label="Search food" autoFocus
+            className="log-input pl-10 pr-3" />
+        </div>
+        <div className="scroll-x -mx-5 mt-3 px-5" role="group" aria-label="Food categories">
+          <button type="button" onClick={() => setCategory(null)} aria-pressed={category === null}
+            className="chip">
+            All
           </button>
-        </div>
-
-        {/* Search */}
-        <div className="px-4 pb-3 flex-shrink-0">
-          <div className="relative">
-            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
-            <input value={query} onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search naan, biryani, chai…" autoFocus
-              className="log-input w-full pl-9 pr-3 text-sm" />
-          </div>
-        </div>
-
-        {/* Categories */}
-        <div className="px-4 pb-3 flex-shrink-0 overflow-x-auto">
-          <div className="flex gap-1.5 w-max">
-            <button onClick={() => setCategory(null)}
-              className={cn('rounded-full border px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-all',
-                category === null
-                  ? 'border-orange-400/50 bg-orange-500/15 text-orange-300'
-                  : 'border-white/10 bg-white/5 text-muted-foreground'
-              )}>
-              All
+          {FOOD_CATEGORIES.map((c) => (
+            <button key={c.id} type="button" aria-pressed={category === c.id}
+              onClick={() => setCategory(category === c.id ? null : c.id)}
+              className="chip">
+              <span aria-hidden>{c.emoji}</span>{c.label}
             </button>
-            {FOOD_CATEGORIES.map((c) => (
-              <button key={c.id} onClick={() => setCategory(category === c.id ? null : c.id)}
-                className={cn('flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-all',
-                  category === c.id
-                    ? 'border-orange-400/50 bg-orange-500/15 text-orange-300'
-                    : 'border-white/10 bg-white/5 text-muted-foreground'
-                )}>
-                <span>{c.emoji}</span>{c.label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* Results */}
-        <div className="flex-1 overflow-y-auto px-4 pb-6">
-          {showAddOther && (
-            <button onClick={() => pick({ name: typed, emoji: '🍽️' })}
-              className="mb-3 w-full rounded-xl border border-gold/40 bg-gold/10 p-3 text-left flex items-center gap-2.5
-                         hover:bg-gold/15 transition-all active:scale-95">
-              <span className="text-lg">🍽️</span>
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-semibold text-gold">Add &ldquo;{typed}&rdquo;</p>
-                <p className="text-[10px] text-muted-foreground">not in the menu — add it as your own</p>
-              </div>
-              <Plus size={14} className="text-gold" />
-            </button>
-          )}
-
-          {results.length === 0 && !showAddOther && (
-            <p className="py-8 text-center text-sm text-muted-foreground">Nothing here — try another search.</p>
-          )}
-
-          <div className="grid grid-cols-2 gap-2">
-            {results.map((f: FoodOption) => (
-              <button key={`${f.cat}-${f.name}`} onClick={() => pick(f)}
-                className="flex items-center gap-2 rounded-xl border border-white/10 bg-white/5 p-2.5 text-left
-                           hover:border-orange-400/40 hover:bg-orange-500/10 transition-all active:scale-95">
-                <span className="text-lg flex-shrink-0">{f.emoji}</span>
-                <span className="text-xs font-medium text-foreground leading-tight">{f.name}</span>
-              </button>
-            ))}
-          </div>
+          ))}
         </div>
       </div>
-    </div>
+
+      {/* Results */}
+      {showAddOther && (
+        <button type="button" onClick={() => pick({ name: typed, emoji: '🍽️' })}
+          className="pressable mb-3 flex min-h-[56px] w-full items-center gap-3 rounded-xl border border-gold/40 bg-gold/10 p-3 text-left active:bg-gold/20">
+          <span className="text-lg" aria-hidden>🍽️</span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-sm font-semibold text-gold">Add &ldquo;{typed}&rdquo;</span>
+            <span className="block text-xs text-muted-foreground">not in the menu — add it as your own</span>
+          </span>
+          <Plus size={16} className="flex-shrink-0 text-gold" aria-hidden />
+        </button>
+      )}
+
+      {results.length === 0 && !showAddOther && (
+        <p className="py-10 text-center text-sm text-muted-foreground">Nothing here — try another search.</p>
+      )}
+
+      <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+        {results.map((f: FoodOption) => (
+          <button key={`${f.cat}-${f.name}`} type="button" onClick={() => pick(f)}
+            className="pressable flex min-h-[48px] items-center gap-2 rounded-xl border border-white/10 bg-white/5 px-2.5 py-2 text-left active:border-orange-400/40 active:bg-orange-500/10">
+            <span className="flex-shrink-0 text-lg" aria-hidden>{f.emoji}</span>
+            <span className="min-w-0 break-words text-[13px] font-medium leading-tight text-foreground">{f.name}</span>
+          </button>
+        ))}
+      </div>
+    </Sheet>
   )
 }
 

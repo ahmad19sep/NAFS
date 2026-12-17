@@ -1,6 +1,6 @@
 'use client'
 
-import { useMemo } from 'react'
+import { memo, useMemo } from 'react'
 import Link from 'next/link'
 import {
   Settings, ChevronRight, TrendingUp, TrendingDown, Minus, Check,
@@ -92,7 +92,11 @@ export default function HomeClient({
 }: Props) {
 
   // ---- Today's per-feature stats ----
-  const prayerValues = PRAYERS.map((p) => (prayerLog?.[p.toLowerCase()] ?? 0) as number)
+  // Memoised so the Next Up selector below is not recomputed on every render.
+  const prayerValues = useMemo(
+    () => PRAYERS.map((p) => (prayerLog?.[p.toLowerCase()] ?? 0) as number),
+    [prayerLog],
+  )
   const extras = (prayerLog?.extra_prayers ?? []) as { name: string; status: number }[]
   const prayerDone = prayerValues.reduce((s, v) => s + v, 0) + extras.reduce((s, e) => s + (e.status ?? 0), 0)
   const prayerTotal = 5 * 2 + extras.length * 2
@@ -207,10 +211,10 @@ export default function HomeClient({
     () => combineDayScores([habitsHistory, deenHistory, challengesHistory, healthHistory, tasksHistory]),
     [habitsHistory, deenHistory, challengesHistory, healthHistory, tasksHistory]
   )
-  const todayHistory = totalHistory.find((d) => d.date === today)
   // Overwrite today's history pct with the live "overallScore" we just computed
-  const liveTotalHistory = totalHistory.map((d) =>
-    d.date === today ? { ...d, pct: overallScore } : d
+  const liveTotalHistory = useMemo(
+    () => totalHistory.map((d) => (d.date === today ? { ...d, pct: overallScore } : d)),
+    [totalHistory, today, overallScore],
   )
   const yesterdayDelta = deltaVsPrev(liveTotalHistory, today)
 
@@ -240,293 +244,290 @@ export default function HomeClient({
     low: 'text-red-300/90',
   }[verdict.tone]
 
+  const level = levelFor(lifetimeDays)
+  const hour = new Date().getHours()
+
   return (
-    <div className="mx-auto max-w-md space-y-5 px-4 pb-8">
+    <div className="page-shell page-stack">
 
       {/* ───────────── Header ───────────── */}
-      <div className="anim-up flex items-start justify-between pt-4">
+      <header className="anim-up flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
-          <p className="text-[11px] font-medium uppercase tracking-[0.14em] text-muted-foreground/70">
+          <p className="section-header">
             {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
           </p>
-          <h1 className="text-[22px] font-semibold text-foreground leading-tight mt-1 truncate">
-            {greeting.text}
-          </h1>
+          <h1 className="page-title mt-1 truncate">{greeting.text}</h1>
           {/* Level chip — where you are right now. Counts days recorded, so it
               only ever goes up. Hidden until the first day, rather than showing
               a "Level 0". Taps through to the full card on Profile. */}
-          {(() => {
-            const lvl = levelFor(lifetimeDays)
-            if (!lvl.current) return null
-            return (
-              <Link href="/profile"
-                className="mt-1.5 inline-flex items-center gap-1.5 text-[11px] text-muted-foreground
-                           hover:text-foreground transition-colors">
-                <span className="rounded-full border border-gold/30 bg-gold/10 px-2 py-0.5 font-semibold text-gold">
-                  Level {lvl.current.number}
-                </span>
-                <span>{lvl.current.name}</span>
-                {lvl.next && (
-                  <span className="text-muted-foreground/60">· {lvl.daysToNext}d to next</span>
-                )}
-              </Link>
-            )
-          })()}
-        </div>
-        <Link href="/profile">
-          <div className="h-10 w-10 rounded-full bg-white/5 border border-white/10 flex items-center justify-center hover:bg-white/10 transition-all active:scale-95">
-            <Settings size={17} className="text-muted-foreground" />
-          </div>
-        </Link>
-      </div>
-
-      {/* ───────────── Hero score card ───────────── */}
-      <div className="anim-up relative overflow-hidden rounded-3xl border border-white/10
-                      bg-gradient-to-br from-[#16314a] via-[#0f2235] to-[#0b1a2b]
-                      p-5">
-        {/* Background glow */}
-        <div className="pointer-events-none absolute -top-12 -right-12 h-48 w-48 rounded-full
-                        bg-gold/[0.08] blur-3xl" />
-
-        <div className="relative flex items-center gap-5">
-          {/* Big ring */}
-          <div className="relative flex-shrink-0">
-            <svg width="108" height="108" style={{ transform: 'rotate(-90deg)' }}>
-              <defs>
-                <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
-                  <stop offset="0%" stopColor="#E8C547" />
-                  <stop offset="100%" stopColor="#9A7B1E" />
-                </linearGradient>
-              </defs>
-              <circle cx="54" cy="54" r="46" fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="9" />
-              <circle cx="54" cy="54" r="46" fill="none"
-                stroke="url(#ringGrad)"
-                strokeWidth="9" strokeLinecap="round"
-                strokeDasharray={289}
-                strokeDashoffset={289 * (1 - overallScore / 100)}
-                style={{ transition: 'stroke-dashoffset 1s cubic-bezier(0.16,1,0.3,1)',
-                         filter: 'drop-shadow(0 0 6px rgba(201,162,39,0.35))' }}
-              />
-            </svg>
-            <div className="absolute inset-0 flex flex-col items-center justify-center">
-              <span className={cn('font-display text-[34px] font-semibold tabular-nums leading-none tracking-tight', scoreColor(overallScore))}>
-                {overallScore}
+          {level.current && (
+            <Link href="/profile" prefetch
+              className="pressable-dim -mb-2 inline-flex min-h-[44px] max-w-full items-center gap-2 text-xs text-muted-foreground">
+              <span className="badge badge-gold flex-shrink-0 border border-gold/30">
+                Level {level.current.number}
               </span>
-              <span className="text-[9px] uppercase tracking-[0.18em] text-muted-foreground mt-1">today</span>
-            </div>
-          </div>
-
-          {/* Right column */}
-          <div className="flex-1 min-w-0">
-            {noEngagement ? (
-              <>
-                <p className="text-sm font-semibold text-foreground leading-snug">
-                  Welcome to Ascend 👋
-                </p>
-                <p className="text-xs text-muted-foreground mt-1.5 leading-snug">
-                  Tap any feature below to start. Your score will grow as you engage.
-                </p>
-              </>
-            ) : (
-              <>
-                {/* Delta vs yesterday */}
-                {yesterdayDelta && <DeltaChip delta={yesterdayDelta.delta} />}
-                {/* Verdict */}
-                <p className={cn('text-sm font-semibold mt-2 leading-snug', verdictTone)}>
-                  {verdict.text}
-                </p>
-                {/* Mini stats — only show engaged features */}
-                <div className="flex flex-wrap gap-x-3 gap-y-1.5 mt-2.5 text-[11px]">
-                  {deenEngaged       && <MiniStat icon={MoonStar}   v={prayerDone} m={prayerTotal} />}
-                  {tasksEngaged      && <MiniStat icon={ListChecks} v={tasksDone} m={tasksTotal} />}
-                  {habitsEngaged     && <MiniStat icon={Repeat}     v={habitsDone} m={habitsTotal} />}
-                  {challengesEngaged && <MiniStat icon={Flame}      v={challengesDone} m={challengesTotal} />}
-                  {healthEngaged     && <MiniStat icon={HeartPulse} v={healthDone} m={healthTotal} />}
-                </div>
-              </>
-            )}
-          </div>
-        </div>
-      </div>
-
-      {/* ───────────── A line for the day ─────────────
-          Quiet, one line, holds still for the day. Faith mode picks Quran and
-          hadith from a curated list; otherwise stoic. */}
-      {quote && (
-        <div className="anim-up rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3">
-          <p className="text-sm text-foreground leading-relaxed italic">“{quote.text}”</p>
-          <p className="mt-1 text-[10px] uppercase tracking-wider text-muted-foreground">— {quote.source}</p>
-          {/* On a rough day, ask what is going on — once — and keep the answer
-              for the coach. Never asked on a day with nothing logged yet. */}
-          {mood === 'struggling' && (
-            <div className="mt-2 border-t border-white/10 pt-2">
-              {todayBadDayNote ? (
-                <p className="text-[11px] text-muted-foreground leading-snug">
-                  You told the coach: <span className="italic text-foreground/85">“{todayBadDayNote.content}”</span>
-                </p>
-              ) : (
-                <CoachNoteInput kind="low_score" subject={null}
-                  prompt="Rough day? Tell the coach what's going on"
-                  placeholder="What's getting in the way today? What are you thinking?" />
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* ───────────── Next up ─────────────
-          What is actually left today, above the navigation grid. Each row goes
-          straight to the control that can record it, so acting on it is one
-          tap rather than a hunt through the app. */}
-      {nextUp.length > 0 ? (
-        <div className="anim-up rounded-2xl border border-white/10 bg-white/[0.04] p-4">
-          <div className="flex items-baseline justify-between mb-3">
-            <p className="text-sm font-semibold text-foreground">Next up</p>
-            <p className="text-[11px] text-muted-foreground">{plannedRemaining} left today</p>
-          </div>
-          <div className="space-y-2">
-            {nextUp.map((item) => (
-              <Link key={`${item.kind}-${item.id}`} href={item.href}
-                className="flex items-center gap-3 rounded-xl border border-white/10 bg-white/5 p-3
-                           transition-all active:scale-95 hover:border-gold/30 hover:bg-white/[0.07]">
-                <span className="text-lg">{item.emoji}</span>
-                <span className="flex-1 min-w-0">
-                  <span className="block truncate text-sm font-medium text-foreground">{item.label}</span>
-                  {item.detail && (
-                    <span className="block text-[11px] text-muted-foreground">{item.detail}</span>
-                  )}
-                </span>
-                <ChevronRight size={15} className="text-muted-foreground/50 shrink-0" />
-              </Link>
-            ))}
-          </div>
-        </div>
-      ) : !noEngagement && (
-        // Everything scheduled is done. Say so and stop — offering more work
-        // here would punish finishing.
-        <div className="anim-up rounded-2xl border border-emerald-500/25 bg-emerald-500/[0.07] p-4 text-center">
-          <p className="text-sm font-semibold text-emerald-300">Today&apos;s plan is complete</p>
-          <p className="mt-1 text-[11px] text-muted-foreground">
-            Nothing left scheduled. Anything else today is a bonus.
-          </p>
-        </div>
-      )}
-
-      {/* ───────────── Patterns worth a look ─────────────
-          Things that keep not happening, with the counts. This names the
-          pattern and points at the coach, who is prompted to ask what got in
-          the way and turn the answer into tasks. It does not punish: the only
-          consequence in this app is one the user sets on themselves (a sadqa
-          pledge on a challenge). */}
-      {misses.length > 0 && (
-        <div className="anim-up rounded-2xl border border-orange-500/25 bg-orange-500/[0.06] p-4">
-          <div className="flex items-baseline justify-between mb-2">
-            <p className="text-sm font-semibold text-orange-300">Patterns worth a look</p>
-            <p className="text-[11px] text-muted-foreground">last 7 days</p>
-          </div>
-          <div className="space-y-3">
-            {misses.slice(0, 3).map((m) => {
-              const subject = subjectFor(m)
-              return (
-                <div key={subject} className="text-sm">
-                  <div className="flex items-center gap-2">
-                    <span>{m.emoji}</span>
-                    <span className="flex-1 text-foreground">{describeMiss(m)}</span>
-                  </div>
-                  {/* Why? — saved in their words; shown back next time it repeats. */}
-                  <div className="pl-7">
-                    <CoachNoteInput kind="miss_reason" subject={subject} tone="orange"
-                      previous={lastReasons.get(subject) ?? null}
-                      prompt="Why? Tell the coach" placeholder="What got in the way?" />
-                  </div>
-                </div>
-              )
-            })}
-          </div>
-          <p className="mt-2.5 text-[11px] text-muted-foreground">
-            Only what you recorded. Days with nothing logged aren&apos;t counted against you.
-          </p>
-          <div className="mt-2 flex items-center gap-4">
-            <Link href="/coach"
-              className="inline-flex items-center gap-1 text-[11px] font-semibold text-orange-300 hover:text-orange-200">
-              Ask the coach why <ChevronRight size={12} />
+              <span className="min-w-0 truncate">
+                {level.current.name}
+                {level.next && <span className="tabular-nums"> · {level.daysToNext}d to next</span>}
+              </span>
             </Link>
-            {/* Opens the AI planner in "get out of something" mode with these
-                misses as the starting text; the user edits, then confirms. */}
-            <button
-              onClick={() => openQuickAdd({
-                mode: 'plan', planMode: 'overcome',
-                intent: `I keep missing: ${misses.slice(0, 3).map(describeMiss).join('; ')}`,
-              })}
-              className="inline-flex items-center gap-1 text-[11px] font-semibold text-gold hover:text-gold/80">
-              Plan a way out <ChevronRight size={12} />
-            </button>
-          </div>
+          )}
         </div>
-      )}
+        <Link href="/profile" prefetch aria-label="Profile and settings"
+          className="icon-btn icon-btn-solid rounded-full">
+          <Settings size={18} aria-hidden />
+        </Link>
+      </header>
 
-      {/* ───────────── Features grid ───────────── */}
-      <div className="anim-up anim-d2">
-        <div className="flex items-center justify-between mb-3">
-          <p className="section-header">Features</p>
-          <span className="text-[10px] text-muted-foreground tabular-nums">{new Date().getHours() < 21 ? 'tap to log' : 'review today'}</span>
-        </div>
-        <div className="grid grid-cols-2 gap-3">
-          <FeatureCard href="/tasks" icon={ListChecks} title="Tasks"
-            sub={`${tasksDone} of ${tasksTotal} done`}
-            pct={tasksTotal ? (tasksDone / tasksTotal) * 100 : 0} notStarted={!tasksEngaged} />
+      <div className="grid grid-cols-1 gap-4 md:gap-5 lg:grid-cols-2 lg:items-start">
+        {/* ═════════════ Column 1: today ═════════════ */}
+        <div className="page-stack anim-up anim-d1 min-w-0">
 
-          <FeatureCard href="/habits" icon={Repeat} title="Habits"
-            sub={`${habitsDone} of ${habitsTotal} done`}
-            pct={habitsTotal ? (habitsDone / habitsTotal) * 100 : 0} notStarted={!habitsEngaged} />
+          {/* ───────────── Hero score card ───────────── */}
+          <section aria-label="Today's score" className="nafs-card-gold p-5">
+            <div className="flex items-center gap-4 min-[380px]:gap-5">
+              {/* Big ring */}
+              <div className="relative h-[108px] w-[108px] flex-shrink-0"
+                role="img" aria-label={`Today's score: ${overallScore} out of 100`}>
+                <svg width="108" height="108" viewBox="0 0 108 108" aria-hidden
+                  style={{ transform: 'rotate(-90deg)' }}>
+                  <defs>
+                    <linearGradient id="ringGrad" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0%" stopColor="#E8C547" />
+                      <stop offset="100%" stopColor="#9A7B1E" />
+                    </linearGradient>
+                  </defs>
+                  <circle cx="54" cy="54" r="46" fill="none" stroke="rgba(255,255,255,0.08)" strokeWidth="9" />
+                  <circle cx="54" cy="54" r="46" fill="none"
+                    stroke="url(#ringGrad)"
+                    strokeWidth="9" strokeLinecap="round"
+                    strokeDasharray={289}
+                    strokeDashoffset={289 * (1 - overallScore / 100)}
+                    style={{ transition: 'stroke-dashoffset 1s cubic-bezier(0.16,1,0.3,1)' }}
+                  />
+                </svg>
+                <div className="absolute inset-0 flex flex-col items-center justify-center" aria-hidden>
+                  <span className={cn('font-display text-[34px] font-semibold tabular-nums leading-none tracking-tight', scoreColor(overallScore))}>
+                    {overallScore}
+                  </span>
+                  <span className="mt-1 text-[10px] uppercase tracking-[0.18em] text-muted-foreground">today</span>
+                </div>
+              </div>
 
-          <FeatureCard href="/challenges" icon={Flame} title="Challenges"
-            sub={`${challengesDone} of ${challengesTotal} today`}
-            pct={challengesTotal ? (challengesDone / challengesTotal) * 100 : 0} notStarted={!challengesEngaged} />
+              {/* Right column */}
+              <div className="min-w-0 flex-1">
+                {noEngagement ? (
+                  <>
+                    <p className="section-title">Welcome to NAFS</p>
+                    <p className="mt-1.5 text-[13px] leading-snug text-muted-foreground">
+                      Tap any feature below to start. Your score will grow as you engage.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    {/* Delta vs yesterday */}
+                    {yesterdayDelta && <DeltaChip delta={yesterdayDelta.delta} />}
+                    {/* Verdict */}
+                    <p className={cn('mt-2 text-[15px] font-semibold leading-snug', verdictTone)}>
+                      {verdict.text}
+                    </p>
+                    {/* Mini stats — only show engaged features */}
+                    <div className="mt-2.5 flex flex-wrap gap-x-3 gap-y-1.5 text-xs">
+                      {deenEngaged       && <MiniStat icon={MoonStar}   label="Deen"       v={prayerDone} m={prayerTotal} />}
+                      {tasksEngaged      && <MiniStat icon={ListChecks} label="Tasks"      v={tasksDone} m={tasksTotal} />}
+                      {habitsEngaged     && <MiniStat icon={Repeat}     label="Habits"     v={habitsDone} m={habitsTotal} />}
+                      {challengesEngaged && <MiniStat icon={Flame}      label="Challenges" v={challengesDone} m={challengesTotal} />}
+                      {healthEngaged     && <MiniStat icon={HeartPulse} label="Health"     v={healthDone} m={healthTotal} />}
+                    </div>
+                  </>
+                )}
+              </div>
+            </div>
+          </section>
 
-          {deenOn && (
-          <FeatureCard href="/deen" icon={MoonStar} title="Deen"
-            sub={deenEngaged ? `${prayerDone} of ${prayerTotal} pts` : 'Track prayers'}
-            pct={deenEngaged && prayerTotal ? (prayerDone / prayerTotal) * 100 : 0} notStarted={!deenEngaged} />
+          {/* ───────────── A line for the day ─────────────
+              Quiet, one line, holds still for the day. Faith mode picks Quran and
+              hadith from a curated list; otherwise stoic. */}
+          {quote && (
+            <figure className="nafs-card px-4 py-3.5">
+              <blockquote className="text-[15px] italic leading-relaxed text-foreground">“{quote.text}”</blockquote>
+              <figcaption className="mt-1.5 text-[11px] uppercase tracking-wider text-muted-foreground">— {quote.source}</figcaption>
+              {/* On a rough day, ask what is going on — once — and keep the answer
+                  for the coach. Never asked on a day with nothing logged yet. */}
+              {mood === 'struggling' && (
+                <div className="mt-3 border-t border-white/10 pt-3">
+                  {todayBadDayNote ? (
+                    <p className="text-xs leading-snug text-muted-foreground">
+                      You told the coach: <span className="italic text-foreground/90">“{todayBadDayNote.content}”</span>
+                    </p>
+                  ) : (
+                    <CoachNoteInput kind="low_score" subject={null}
+                      prompt="Rough day? Tell the coach what's going on"
+                      placeholder="What's getting in the way today? What are you thinking?" />
+                  )}
+                </div>
+              )}
+            </figure>
           )}
 
-          <FeatureCard href="/health" icon={HeartPulse} title="Health"
-            sub={healthEngaged ? `${healthDone} of ${healthTotal} logged` : 'Set up profile'}
-            pct={healthEngaged ? (healthDone / healthTotal) * 100 : 0} notStarted={!healthEngaged} />
+          {/* ───────────── Next up ─────────────
+              What is actually left today, above the navigation grid. Each row goes
+              straight to the control that can record it, so acting on it is one
+              tap rather than a hunt through the app. */}
+          {nextUp.length > 0 ? (
+            <section aria-labelledby="next-up-title">
+              <div className="section-row">
+                <h2 id="next-up-title" className="section-header">Next up</h2>
+                <span className="text-xs tabular-nums text-muted-foreground">{plannedRemaining} left today</span>
+              </div>
+              <div className="nafs-card list-group">
+                {nextUp.map((item) => (
+                  <Link key={`${item.kind}-${item.id}`} href={item.href} prefetch className="list-row">
+                    <span className="icon-tile text-lg" aria-hidden>{item.emoji}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="list-row-title block">{item.label}</span>
+                      {item.detail && <span className="list-row-sub block">{item.detail}</span>}
+                    </span>
+                    <ChevronRight size={16} className="flex-shrink-0 text-muted-foreground" aria-hidden />
+                  </Link>
+                ))}
+              </div>
+            </section>
+          ) : !noEngagement && (
+            // Everything scheduled is done. Say so and stop — offering more work
+            // here would punish finishing.
+            <div className="flex items-center gap-3 rounded-2xl border border-emerald-400/25 bg-emerald-400/[0.07] p-4">
+              <span className="flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl border border-emerald-400/25 bg-emerald-400/10 text-emerald-300" aria-hidden>
+                <Check size={18} strokeWidth={2.5} />
+              </span>
+              <div className="min-w-0">
+                <p className="text-[15px] font-semibold text-emerald-300">Today&apos;s plan is complete</p>
+                <p className="mt-0.5 text-xs leading-snug text-muted-foreground">
+                  Nothing left scheduled. Anything else today is a bonus.
+                </p>
+              </div>
+            </div>
+          )}
 
-          <FeatureCard href="/goals" icon={Trophy} title="Goals"
-            sub={`${milestonesDone} of ${milestonesTotal} milestones`}
-            pct={milestonesTotal ? (milestonesDone / milestonesTotal) * 100 : 0} notStarted={milestonesTotal === 0} />
+          {/* ───────────── Patterns worth a look ─────────────
+              Things that keep not happening, with the counts. This names the
+              pattern and points at the coach, who is prompted to ask what got in
+              the way and turn the answer into tasks. It does not punish: the only
+              consequence in this app is one the user sets on themselves (a sadqa
+              pledge on a challenge). */}
+          {misses.length > 0 && (
+            <section aria-labelledby="patterns-title"
+              className="rounded-2xl border border-orange-400/25 bg-orange-500/[0.06] p-4">
+              <div className="mb-3 flex items-baseline justify-between gap-3">
+                <h2 id="patterns-title" className="text-[15px] font-semibold text-orange-300">Patterns worth a look</h2>
+                <span className="flex-shrink-0 text-xs text-muted-foreground">last 7 days</span>
+              </div>
+              <div className="space-y-3">
+                {misses.slice(0, 3).map((m) => {
+                  const subject = subjectFor(m)
+                  return (
+                    <div key={subject} className="text-sm">
+                      <div className="flex items-start gap-2">
+                        <span className="w-5 flex-shrink-0 text-center" aria-hidden>{m.emoji}</span>
+                        <span className="min-w-0 flex-1 leading-snug text-foreground">{describeMiss(m)}</span>
+                      </div>
+                      {/* Why? — saved in their words; shown back next time it repeats. */}
+                      <div className="pl-7">
+                        <CoachNoteInput kind="miss_reason" subject={subject} tone="orange"
+                          previous={lastReasons.get(subject) ?? null}
+                          prompt="Why? Tell the coach" placeholder="What got in the way?" />
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+              <p className="mt-3 text-xs leading-snug text-muted-foreground">
+                Only what you recorded. Days with nothing logged aren&apos;t counted against you.
+              </p>
+              <div className="-mx-2 -mb-2 mt-1 flex flex-wrap items-center gap-x-1">
+                <Link href="/coach" prefetch
+                  className="btn btn-ghost px-2 text-[13px] text-orange-300">
+                  Ask the coach why <ChevronRight size={14} aria-hidden />
+                </Link>
+                {/* Opens the AI planner in "get out of something" mode with these
+                    misses as the starting text; the user edits, then confirms. */}
+                <button type="button"
+                  onClick={() => openQuickAdd({
+                    mode: 'plan', planMode: 'overcome',
+                    intent: `I keep missing: ${misses.slice(0, 3).map(describeMiss).join('; ')}`,
+                  })}
+                  className="btn btn-ghost px-2 text-[13px] text-gold">
+                  Plan a way out <ChevronRight size={14} aria-hidden />
+                </button>
+              </div>
+            </section>
+          )}
+        </div>
+
+        {/* ═════════════ Column 2: navigate and review ═════════════ */}
+        <div className="page-stack anim-up anim-d2 min-w-0">
+
+          {/* ───────────── Features grid ───────────── */}
+          <section aria-labelledby="features-title">
+            <div className="section-row">
+              <h2 id="features-title" className="section-header">Features</h2>
+              <span className="text-xs text-muted-foreground">{hour < 21 ? 'tap to log' : 'review today'}</span>
+            </div>
+            <div className="grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-2">
+              <FeatureCard href="/tasks" icon={ListChecks} title="Tasks"
+                sub={`${tasksDone} of ${tasksTotal} done`}
+                pct={tasksTotal ? (tasksDone / tasksTotal) * 100 : 0} notStarted={!tasksEngaged} />
+
+              <FeatureCard href="/habits" icon={Repeat} title="Habits"
+                sub={`${habitsDone} of ${habitsTotal} done`}
+                pct={habitsTotal ? (habitsDone / habitsTotal) * 100 : 0} notStarted={!habitsEngaged} />
+
+              <FeatureCard href="/challenges" icon={Flame} title="Challenges"
+                sub={`${challengesDone} of ${challengesTotal} today`}
+                pct={challengesTotal ? (challengesDone / challengesTotal) * 100 : 0} notStarted={!challengesEngaged} />
+
+              {deenOn && (
+                <FeatureCard href="/deen" icon={MoonStar} title="Deen"
+                  sub={deenEngaged ? `${prayerDone} of ${prayerTotal} pts` : 'Track prayers'}
+                  pct={deenEngaged && prayerTotal ? (prayerDone / prayerTotal) * 100 : 0} notStarted={!deenEngaged} />
+              )}
+
+              <FeatureCard href="/health" icon={HeartPulse} title="Health"
+                sub={healthEngaged ? `${healthDone} of ${healthTotal} logged` : 'Set up profile'}
+                pct={healthEngaged ? (healthDone / healthTotal) * 100 : 0} notStarted={!healthEngaged} />
+
+              <FeatureCard href="/goals" icon={Trophy} title="Goals"
+                sub={`${milestonesDone} of ${milestonesTotal} milestones`}
+                pct={milestonesTotal ? (milestonesDone / milestonesTotal) * 100 : 0} notStarted={milestonesTotal === 0} />
+            </div>
+          </section>
+
+          {/* ───────────── History teaser ───────────── */}
+          <HistoryTeaserCard
+            days={liveTotalHistory}
+            title="Your last 30 days"
+            href="/history?tab=overall"
+            subtitle={`avg ${avg30}% · tap for breakdown`}
+            emoji="📊"
+            accent="gold"
+          />
+
+          {/* ───────────── AI coach ───────────── */}
+          <Link href="/coach" prefetch
+            className="nafs-card nafs-card-interactive flex min-h-[64px] items-center gap-3 p-4">
+            <span className="icon-tile icon-tile-gold" aria-hidden>
+              <Sparkles size={18} />
+            </span>
+            <span className="min-w-0 flex-1">
+              <span className="list-row-title block font-semibold">Your coach</span>
+              <span className="list-row-sub block tabular-nums">
+                {insights} new insight{insights !== 1 ? 's' : ''} · {reminders} reminder{reminders !== 1 ? 's' : ''}
+              </span>
+            </span>
+            <ChevronRight size={16} className="flex-shrink-0 text-muted-foreground" aria-hidden />
+          </Link>
         </div>
       </div>
-
-      {/* ───────────── History teaser ───────────── */}
-      <div className="anim-up anim-d3">
-      <HistoryTeaserCard
-        days={liveTotalHistory}
-        title="Your last 30 days"
-        href="/history?tab=overall"
-        subtitle={`avg ${avg30}% · tap for breakdown`}
-        emoji="📊"
-        accent="gold"
-      />
-      </div>
-
-      {/* ───────────── AI coach ───────────── */}
-      <Link href="/coach" className="anim-up anim-d4 block">
-        <div className="nafs-card p-4 flex items-center gap-3 hover:border-gold/25 transition-all active:scale-[0.99]">
-          <div className="h-10 w-10 rounded-xl border border-gold/20 bg-gold/[0.07] flex items-center justify-center flex-shrink-0">
-            <Sparkles size={16} className="text-gold" />
-          </div>
-          <div className="flex-1 min-w-0">
-            <p className="font-semibold text-foreground text-sm">Your coach</p>
-            <p className="text-xs text-muted-foreground mt-0.5 tabular-nums">
-              {insights} new insight{insights !== 1 ? 's' : ''} · {reminders} reminder{reminders !== 1 ? 's' : ''}
-            </p>
-          </div>
-          <ChevronRight size={15} className="text-muted-foreground/40 flex-shrink-0" />
-        </div>
-      </Link>
     </div>
   )
 }
@@ -536,34 +537,36 @@ export default function HomeClient({
 // ============================================================
 
 function DeltaChip({ delta }: { delta: number }) {
-  const icon = delta > 0 ? <TrendingUp size={11} /> : delta < 0 ? <TrendingDown size={11} /> : <Minus size={11} />
+  const icon = delta > 0 ? <TrendingUp size={12} aria-hidden /> : delta < 0 ? <TrendingDown size={12} aria-hidden /> : <Minus size={12} aria-hidden />
   return (
     <div className={cn(
-      'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold',
-      delta > 2  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400' :
-      delta < -2 ? 'border-red-500/30 bg-red-500/10 text-red-400' :
+      'inline-flex max-w-full items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold tabular-nums',
+      delta > 2  ? 'border-emerald-400/30 bg-emerald-400/10 text-emerald-300' :
+      delta < -2 ? 'border-red-400/30 bg-red-500/10 text-red-300' :
                    'border-white/10 bg-white/5 text-muted-foreground'
     )}>
       {icon}
       {delta > 0 ? '+' : ''}{delta}%
-      <span className="opacity-70 ml-0.5">vs yesterday</span>
+      <span className="ml-0.5 truncate font-medium">vs yesterday</span>
     </div>
   )
 }
 
-function MiniStat({ icon: Icon, v, m }: { icon: LucideIcon; v: number; m: number }) {
+function MiniStat({ icon: Icon, label, v, m }: { icon: LucideIcon; label: string; v: number; m: number }) {
   const pct = m > 0 ? v / m : 0
   return (
-    <span className={cn('inline-flex items-center gap-1 tabular-nums',
-      pct >= 1 ? 'text-emerald-400' : pct >= 0.5 ? 'text-foreground' : 'text-muted-foreground'
-    )}>
-      <Icon size={11} strokeWidth={2.2} className="opacity-80" />
-      <span className="font-semibold">{v}/{m}</span>
+    <span
+      aria-label={`${label}: ${v} of ${m}`}
+      className={cn('inline-flex items-center gap-1 tabular-nums',
+        pct >= 1 ? 'text-emerald-300' : pct >= 0.5 ? 'text-foreground' : 'text-muted-foreground'
+      )}>
+      <Icon size={12} strokeWidth={2.2} aria-hidden />
+      <span className="font-semibold" aria-hidden>{v}/{m}</span>
     </span>
   )
 }
 
-function FeatureCard({
+const FeatureCard = memo(function FeatureCard({
   href, icon: Icon, title, sub, pct, notStarted,
 }: {
   href: string
@@ -575,38 +578,33 @@ function FeatureCard({
 }) {
   const done = !notStarted && pct >= 100
   return (
-    <Link href={href}>
-      <div className="nafs-card p-4 transition-all duration-200 active:scale-[0.97] hover:border-white/20">
-        <div className="flex items-start justify-between">
-          <div className={cn(
-            'h-9 w-9 rounded-xl border flex items-center justify-center transition-colors',
-            done
-              ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-300'
-              : 'border-gold/20 bg-gold/[0.07] text-gold'
-          )}>
-            <Icon size={16} strokeWidth={2} />
-          </div>
-          {done ? (
-            <Check size={14} strokeWidth={3} className="text-emerald-400 mt-1" />
-          ) : notStarted ? (
-            <span className="text-[9px] font-semibold uppercase tracking-[0.12em] text-gold/90 flex items-center gap-0.5 mt-1.5">
-              Start <ChevronRight size={10} />
-            </span>
-          ) : (
-            <ChevronRight size={14} className="text-muted-foreground/40 mt-1" />
-          )}
-        </div>
-        <p className="mt-3.5 font-semibold text-foreground text-[15px] leading-tight">{title}</p>
-        <p className="text-xs text-muted-foreground mt-0.5 tabular-nums">{sub}</p>
-        <div className="mt-3 h-1 w-full rounded-full bg-white/[0.07]">
-          {!notStarted && (
-            <div className={cn('h-full rounded-full transition-all duration-500',
-              done ? 'bg-emerald-400' : 'bg-gradient-to-r from-gold-dark to-gold')}
-              style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} />
-          )}
-        </div>
+    <Link href={href} prefetch className="nafs-card nafs-card-interactive block min-w-0 p-4">
+      <div className="flex items-start justify-between gap-2">
+        <span className={cn(
+          'flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl border',
+          done
+            ? 'border-emerald-400/25 bg-emerald-400/10 text-emerald-300'
+            : 'border-gold/25 bg-gold/10 text-gold'
+        )} aria-hidden>
+          <Icon size={18} strokeWidth={2} />
+        </span>
+        {done ? (
+          <span className="badge badge-green mt-1"><Check size={11} strokeWidth={3} aria-hidden />Done</span>
+        ) : notStarted ? (
+          <span className="badge badge-gold mt-1">Start<ChevronRight size={11} aria-hidden /></span>
+        ) : (
+          <ChevronRight size={16} className="mt-1.5 text-muted-foreground" aria-hidden />
+        )}
+      </div>
+      <p className="mt-3 truncate text-[15px] font-semibold leading-tight text-foreground">{title}</p>
+      <p className="mt-0.5 truncate text-xs tabular-nums text-muted-foreground">{sub}</p>
+      <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+        {!notStarted && (
+          <div className={cn('h-full rounded-full transition-[width] duration-500',
+            done ? 'bg-emerald-400' : 'bg-gradient-to-r from-gold-dark to-gold')}
+            style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} />
+        )}
       </div>
     </Link>
   )
-}
-
+})

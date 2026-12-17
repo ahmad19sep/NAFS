@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useState } from 'react'
+import { usePathname } from 'next/navigation'
 import { Download, Share, Plus, X } from 'lucide-react'
 
 type BIPEvent = Event & {
@@ -36,6 +37,9 @@ export default function InstallPrompt() {
   const [bip, setBip] = useState<BIPEvent | null>(null)
   const [showIOS, setShowIOS] = useState(false)
   const [open, setOpen] = useState(false)
+  const pathname = usePathname()
+  // Screens outside the app shell have no dock to clear.
+  const noDock = /^\/(auth|onboarding|privacy)(\/|$)/.test(pathname ?? '')
 
   useEffect(() => {
     if (isStandalone() || recentlyDismissed()) return
@@ -71,38 +75,43 @@ export default function InstallPrompt() {
   if (!open) return null
 
   return (
-    <div className="fixed inset-x-3 bottom-3 z-[100] sm:left-auto sm:right-3 sm:bottom-3 sm:max-w-sm">
-      <div className="nafs-card p-4 shadow-2xl border border-white/10 bg-background/95 backdrop-blur-xl">
+    // Sits above the dock (and below sheets); never covers the navigation.
+    <div
+      role="dialog"
+      aria-label="Install NAFS"
+      className={`${noDock ? 'bottom-[calc(var(--safe-bottom)+0.75rem)]' : 'bottom-dock'} anim-up fixed inset-x-3 z-40 mx-auto max-w-md sm:left-auto sm:right-4 sm:mx-0 sm:w-full sm:max-w-sm`}
+    >
+      <div className="rounded-2xl border border-white/10 bg-popover p-4 shadow-[0_12px_32px_rgba(0,0,0,0.45)]">
         <div className="flex items-start gap-3">
-          <div className="h-10 w-10 rounded-xl bg-primary/15 border border-primary/30 flex items-center justify-center shrink-0">
-            <Download size={18} className="text-primary" />
+          <div className="icon-tile icon-tile-gold" aria-hidden>
+            <Download size={18} />
           </div>
-          <div className="flex-1 min-w-0">
-            <p className="text-sm font-semibold text-foreground">Install Ascend</p>
+          <div className="min-w-0 flex-1 pt-0.5">
+            <p className="text-[15px] font-semibold leading-snug text-foreground">Install NAFS</p>
             {bip && !showIOS && (
-              <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
-                Add Ascend to your home screen for one-tap access and a full-screen experience.
+              <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
+                Add NAFS to your home screen for one-tap access and a full-screen experience.
               </p>
             )}
             {showIOS && (
-              <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
-                Tap <Share size={11} className="inline mx-0.5" /> Share, then <span className="font-semibold">Add to Home Screen</span> <Plus size={11} className="inline mx-0.5" /> to install Ascend.
+              <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
+                Tap <Share size={13} className="mx-0.5 inline align-[-2px]" aria-hidden /> Share, then{' '}
+                <span className="font-semibold text-foreground">Add to Home Screen</span>{' '}
+                <Plus size={13} className="mx-0.5 inline align-[-2px]" aria-hidden /> to install NAFS.
               </p>
             )}
           </div>
-          <button onClick={dismiss} aria-label="Dismiss" className="p-1 rounded-lg hover:bg-white/5 text-muted-foreground">
-            <X size={16} />
+          <button type="button" onClick={dismiss} aria-label="Dismiss" className="icon-btn -mr-2 -mt-2">
+            <X size={18} aria-hidden />
           </button>
         </div>
 
         {bip && !showIOS && (
-          <div className="flex gap-2 mt-3">
-            <button onClick={install}
-              className="flex-1 rounded-xl bg-primary py-2.5 text-sm font-semibold text-white hover:bg-teal-light active:scale-95">
+          <div className="mt-3 flex gap-2">
+            <button type="button" onClick={install} className="btn btn-gold flex-1">
               Install
             </button>
-            <button onClick={dismiss}
-              className="px-4 rounded-xl border border-white/10 py-2.5 text-sm text-muted-foreground hover:bg-white/5">
+            <button type="button" onClick={dismiss} className="btn btn-secondary">
               Later
             </button>
           </div>

@@ -2,18 +2,25 @@
 
 export const dynamic = 'force-dynamic'
 
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useCallback, memo } from 'react'
 import { createClient } from '@/lib/supabase/client'
 import { cn, todayString } from '@/lib/utils'
-import { Plus, X, Flame } from 'lucide-react'
+import {
+  Plus, Minus, X, Flame, Trophy, Check, Moon, Sun, CloudSun, Sunset, Star, Sparkles,
+  type LucideIcon,
+} from 'lucide-react'
 import { PRAYERS, type PrayerStatus } from '@/lib/scoring'
 import HistoryTeaserCard from '@/components/HistoryTeaserCard'
 import { computeDeenHistory } from '@/lib/history'
 import { useDeenEnabled } from '@/hooks/useDeenEnabled'
 import Link from 'next/link'
+import PageHeader from '@/components/ui/PageHeader'
+import EmptyState from '@/components/ui/EmptyState'
+import Sheet from '@/components/ui/Sheet'
+import { Skeleton, SkeletonList } from '@/components/ui/Skeleton'
 
-const PRAYER_EMOJIS: Record<string, string> = {
-  Fajr: '🌙', Dhuhr: '☀️', Asr: '🌤️', Maghrib: '🌅', Isha: '⭐'
+const PRAYER_ICONS: Record<string, LucideIcon> = {
+  Fajr: Moon, Dhuhr: Sun, Asr: CloudSun, Maghrib: Sunset, Isha: Star,
 }
 
 type ItemType = 'count' | 'boolean'
@@ -58,6 +65,35 @@ interface PastLog {
   extra_prayers: DeenItem[]
 }
 
+// --- Compute scores ---
+function computeDayScore(log: PastLog | null, todayItems?: DeenItem[]) {
+  if (!log) return { earned: 0, max: 0, perfect: false, acceptable: false, pct: 0 }
+  const prayerEarned = (log.fajr ?? 0) + (log.dhuhr ?? 0) + (log.asr ?? 0) + (log.maghrib ?? 0) + (log.isha ?? 0)
+  const prayerMax = 10
+  const extras = log.extra_prayers ?? []
+  const itemsForCalc = todayItems ?? extras
+  const itemEarned = extras.reduce((s, x) => {
+    if (x.type === 'count') return s + ((x.value ?? 0) >= (x.target ?? 1) ? (x.score_weight ?? 1) : 0)
+    if (x.type === 'boolean') return s + (x.done ? (x.score_weight ?? 1) : 0)
+    return s
+  }, 0)
+  const itemMax = itemsForCalc.reduce((s, x) => s + (x.score_weight ?? 1), 0)
+  const earned = prayerEarned + itemEarned
+  const max = prayerMax + itemMax
+  const pct = max > 0 ? Math.round((earned / max) * 100) : 0
+
+  // Acceptable day = all 5 prayers prayed (≥1 each) + all custom items done
+  const allPrayersPrayed =
+    (log.fajr ?? 0) >= 1 && (log.dhuhr ?? 0) >= 1 && (log.asr ?? 0) >= 1 &&
+    (log.maghrib ?? 0) >= 1 && (log.isha ?? 0) >= 1
+  const allItemsDone = extras.every((x) =>
+    x.type === 'count' ? (x.value ?? 0) >= (x.target ?? 1) : x.done === true
+  )
+  const acceptable = allPrayersPrayed && allItemsDone
+
+  return { earned, max, perfect: max > 0 && earned === max, acceptable, pct }
+}
+
 export default function DeenPage() {
   const supabase = createClient()
   const today = todayString()
@@ -83,9 +119,20 @@ export default function DeenPage() {
       const { data: { user } } = await supabase.auth.getUser()
       if (!user) return
 
-      // Today
-      const { data } = await supabase.from('prayer_logs')
-        .select('*').eq('user_id', user.id).eq('date', today).single()
+      // Past 90 days for heatmap + streak
+      const ninetyAgo = new Date()
+      ninetyAgo.setDate(ninetyAgo.getDate() - 89)
+
+      // Today's log and the 90-day range are independent — fetch together
+      const [{ data }, { data: past }] = await Promise.all([
+        supabase.from('prayer_logs')
+          .select('*').eq('user_id', user.id).eq('date', today).single(),
+        supabase.from('prayer_logs')
+          .select('date, fajr, dhuhr, asr, maghrib, isha, extra_prayers')
+          .eq('user_id', user.id)
+          .gte('date', ninetyAgo.toISOString().split('T')[0])
+          .order('date', { ascending: true }),
+      ])
       if (data) {
         setPrayers({
           Fajr: (data.fajr ?? 0) as PrayerStatus,
@@ -96,18 +143,13 @@ export default function DeenPage() {
         })
         setItems(data.extra_prayers ?? [])
       }
-
-      // Past 90 days for heatmap + streak
-      const ninetyAgo = new Date()
-      ninetyAgo.setDate(ninetyAgo.getDate() - 89)
-      const { data: past } = await supabase.from('prayer_logs')
-        .select('date, fajr, dhuhr, asr, maghrib, isha, extra_prayers')
-        .eq('user_id', user.id)
-        .gte('date', ninetyAgo.toISOString().split('T')[0])
-        .order('date', { ascending: true })
       setPastLogs(past ?? [])
 
-      // Hijri date (external API — abort after 5s so it never blocks the page)
+      // The page is usable now. The Hijri date below is decorative and comes
+      // from an external API, so it must never hold the screen back.
+      setLoading(false)
+
+      // Hijri date (external API — abort after 5s)
       try {
         const now = new Date()
         const ctrl = new AbortController()
@@ -122,10 +164,9 @@ export default function DeenPage() {
       } catch {
         // Non-fatal — Hijri date is decorative
       }
-
-      setLoading(false)
     }
     load()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   async function persist(newPrayers: Record<string, PrayerStatus>, newItems: DeenItem[]) {
@@ -194,43 +235,15 @@ export default function DeenPage() {
     setShowAdd(false)
   }
 
-  // --- Compute scores ---
-  function computeDayScore(log: PastLog | null, todayItems?: DeenItem[]) {
-    if (!log) return { earned: 0, max: 0, perfect: false, acceptable: false, pct: 0 }
-    const prayerEarned = (log.fajr ?? 0) + (log.dhuhr ?? 0) + (log.asr ?? 0) + (log.maghrib ?? 0) + (log.isha ?? 0)
-    const prayerMax = 10
-    const extras = log.extra_prayers ?? []
-    const itemsForCalc = todayItems ?? extras
-    const itemEarned = extras.reduce((s, x) => {
-      if (x.type === 'count') return s + ((x.value ?? 0) >= (x.target ?? 1) ? (x.score_weight ?? 1) : 0)
-      if (x.type === 'boolean') return s + (x.done ? (x.score_weight ?? 1) : 0)
-      return s
-    }, 0)
-    const itemMax = itemsForCalc.reduce((s, x) => s + (x.score_weight ?? 1), 0)
-    const earned = prayerEarned + itemEarned
-    const max = prayerMax + itemMax
-    const pct = max > 0 ? Math.round((earned / max) * 100) : 0
-
-    // Acceptable day = all 5 prayers prayed (≥1 each) + all custom items done
-    const allPrayersPrayed =
-      (log.fajr ?? 0) >= 1 && (log.dhuhr ?? 0) >= 1 && (log.asr ?? 0) >= 1 &&
-      (log.maghrib ?? 0) >= 1 && (log.isha ?? 0) >= 1
-    const allItemsDone = extras.every((x) =>
-      x.type === 'count' ? (x.value ?? 0) >= (x.target ?? 1) : x.done === true
-    )
-    const acceptable = allPrayersPrayed && allItemsDone
-
-    return { earned, max, perfect: max > 0 && earned === max, acceptable, pct }
-  }
+  const closeAdd = useCallback(() => setShowAdd(false), [])
 
   // Today's score (using current items)
-  const todayLog: PastLog = {
+  const todayScore = useMemo(() => computeDayScore({
     date: today,
     fajr: prayers.Fajr, dhuhr: prayers.Dhuhr, asr: prayers.Asr,
     maghrib: prayers.Maghrib, isha: prayers.Isha,
     extra_prayers: items,
-  }
-  const todayScore = computeDayScore(todayLog, items)
+  }, items), [today, prayers, items])
 
   // 30-day Deen history (for teaser sparkline)
   const deenHistory = useMemo(
@@ -238,15 +251,17 @@ export default function DeenPage() {
     [pastLogs, today]
   )
 
-  // Build heatmap of last 90 days
-  const heatmapDays = (() => {
+  // Last 90 days, scored. Only recomputed when the logs or items change — not
+  // while typing in the add form.
+  const heatmapDays = useMemo(() => {
+    const byDate = new Map(pastLogs.map((p) => [p.date, p]))
     const days: { date: string; pct: number; acceptable: boolean; perfect: boolean; isToday: boolean }[] = []
     const todayObj = new Date(today)
     for (let i = 89; i >= 0; i--) {
       const d = new Date(todayObj)
       d.setDate(todayObj.getDate() - i)
       const dateStr = d.toISOString().split('T')[0]
-      const log = pastLogs.find((p) => p.date === dateStr) ?? null
+      const log = byDate.get(dateStr) ?? null
       const score = computeDayScore(log, items)
       days.push({
         date: dateStr, pct: score.pct,
@@ -255,10 +270,10 @@ export default function DeenPage() {
       })
     }
     return days
-  })()
+  }, [pastLogs, items, today])
 
   // Streak = consecutive acceptable days (all prayers prayed + all items done; jamat is bonus)
-  const currentStreak = (() => {
+  const { currentStreak, longestStreak } = useMemo(() => {
     let streak = 0
     for (let i = heatmapDays.length - 1; i >= 0; i--) {
       const d = heatmapDays[i]
@@ -266,96 +281,101 @@ export default function DeenPage() {
       if (d.acceptable) streak++
       else break
     }
-    return streak
-  })()
-
-  const longestStreak = (() => {
     let longest = 0, cur = 0
     for (const d of heatmapDays) {
       if (d.acceptable) { cur++; longest = Math.max(longest, cur) }
       else cur = 0
     }
-    return longest
-  })()
+    return { currentStreak: streak, longestStreak: longest }
+  }, [heatmapDays])
 
-  function heatmapColor(d: typeof heatmapDays[0]) {
-    if (d.perfect) return 'bg-emerald-400'         // all prayers in jamat + items
-    if (d.acceptable) return 'bg-emerald-500/60'   // all prayers prayed + items
-    if (d.pct >= 50) return 'bg-gold/40'
-    if (d.pct >= 25) return 'bg-orange-500/30'
-    if (d.pct > 0) return 'bg-red-500/20'
-    return 'bg-white/8'
-  }
+  const availableSuggestions = useMemo(
+    () => SUGGESTED.filter((s) => !items.find((x) => x.name === s.name)),
+    [items]
+  )
 
   if (!deenEnabled) return (
-    <div className="mx-auto max-w-md px-4 pt-16 text-center space-y-4">
-      <p className="text-5xl">🕌</p>
-      <h1 className="text-xl font-bold text-foreground">Faith features are off</h1>
-      <p className="text-sm text-muted-foreground leading-relaxed">
-        The Deen module (daily prayers, Qur&apos;an &amp; dhikr tracking) is currently
-        disabled for your account. You can switch it on anytime.
-      </p>
-      <Link href="/profile"
-        className="inline-block rounded-xl bg-primary px-6 py-3 text-sm font-semibold text-white">
-        Enable in Profile
-      </Link>
+    <div className="page-shell-narrow">
+      <EmptyState
+        className="mt-8"
+        icon={<Moon size={24} />}
+        title="Faith features are off"
+        description={<>
+          The Deen module (daily prayers, Qur&apos;an &amp; dhikr tracking) is currently
+          disabled for your account. You can switch it on anytime.
+        </>}
+        action={<Link href="/profile" prefetch className="btn btn-gold">Enable in Profile</Link>}
+      />
     </div>
   )
 
   if (loading) return (
-    <div className="flex items-center justify-center min-h-[60vh]">
-      <div className="h-8 w-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
+    <div className="page-shell page-stack" aria-busy="true" aria-label="Loading Deen">
+      <PageHeader title="Deen" subtitle={' '} />
+      <Skeleton className="h-[188px] w-full rounded-2xl" />
+      <Skeleton className="h-[76px] w-full rounded-2xl" />
+      <div className="page-grid-2 items-start">
+        <SkeletonList rows={5} />
+        <SkeletonList rows={3} />
+      </div>
     </div>
   )
 
+  const tone =
+    todayScore.pct === 100 ? 'text-emerald-400'
+    : todayScore.pct >= 70 ? 'text-gold'
+    : todayScore.pct >= 40 ? 'text-orange-400' : 'text-muted-foreground'
+  const prayerPoints = PRAYERS.reduce((s, p) => s + prayers[p], 0)
+
   return (
-    <div className="mx-auto max-w-md px-4 space-y-5 pb-8">
-      {/* Header */}
-      <div className="pt-3">
-        <p className="text-xs text-gold/70">{hijriDate}</p>
-        <div className="flex items-baseline justify-between">
-          <h1 className="text-2xl font-bold text-foreground">Deen</h1>
-          <span className={cn('text-2xl font-bold tabular-nums',
-            todayScore.pct === 100 ? 'text-emerald-400'
-            : todayScore.pct >= 70 ? 'text-gold'
-            : todayScore.pct >= 40 ? 'text-orange-400' : 'text-muted-foreground'
-          )}>
-            {todayScore.pct}%
-          </span>
+    <div className="page-shell page-stack">
+      {/* Hijri date arrives late from an external API — its line is reserved */}
+      <PageHeader title="Deen" subtitle={hijriDate || ' '} />
+
+      {/* Today + streak */}
+      <section className="nafs-card-gold p-5" aria-label="Today's Deen score">
+        <div className="flex items-end justify-between gap-4">
+          <div className="min-w-0">
+            <p className="section-header">Today</p>
+            <p className="mt-1.5 text-sm tabular-nums text-muted-foreground">
+              {todayScore.earned}/{todayScore.max} points today
+            </p>
+          </div>
+          <p className={cn('font-bold leading-none tabular-nums text-[40px]', tone)}
+            style={{ fontFamily: 'var(--font-display), var(--font-inter), system-ui, sans-serif' }}>
+            {todayScore.pct}<span className="text-xl">%</span>
+          </p>
         </div>
-        <p className="text-sm text-muted-foreground mt-0.5">
-          {todayScore.earned}/{todayScore.max} points today
-        </p>
         {/* Daily progress bar */}
-        <div className="mt-2 h-1.5 w-full rounded-full bg-white/10">
-          <div className={cn('h-full rounded-full transition-all',
+        <div className="progress-track mt-3 h-2" role="progressbar"
+          aria-valuemin={0} aria-valuemax={100} aria-valuenow={todayScore.pct}>
+          <div className={cn('h-full rounded-full transition-[width] duration-300 ease-out',
             todayScore.pct === 100 ? 'bg-emerald-400'
             : todayScore.pct >= 70 ? 'bg-gold'
             : 'bg-orange-400'
           )} style={{ width: `${todayScore.pct}%` }} />
         </div>
-      </div>
 
-      {/* Streak card */}
-      <div className="nafs-card p-5 space-y-3">
-        <div className="flex items-center justify-between">
-          <div>
-            <p className="section-header mb-1">Deen streak</p>
-            <div className="flex items-baseline gap-2">
-              <span className="text-3xl font-bold tabular-nums text-orange-400">🔥 {currentStreak}</span>
-              <span className="text-xs text-muted-foreground">days</span>
-            </div>
+        <div className="mt-4 grid grid-cols-2 gap-3">
+          <div className="stat-tile">
+            <span className="stat-value flex items-center gap-1.5 text-orange-400">
+              <Flame size={18} aria-hidden /> {currentStreak}
+              <span className="text-xs font-medium text-muted-foreground">days</span>
+            </span>
+            <span className="stat-label">Deen streak</span>
           </div>
-          <div className="text-right">
-            <p className="text-xs text-muted-foreground">Longest</p>
-            <p className="text-lg font-bold tabular-nums text-gold">{longestStreak} 🏆</p>
+          <div className="stat-tile">
+            <span className="stat-value flex items-center gap-1.5 text-gold">
+              <Trophy size={17} aria-hidden /> {longestStreak}
+            </span>
+            <span className="stat-label">Longest</span>
           </div>
         </div>
-        <p className="text-[10px] text-muted-foreground -mt-1 leading-relaxed">
+        <p className="mt-3 text-xs leading-relaxed text-muted-foreground">
           Pray all 5 (alone is OK) + complete every deen item → streak continues.
-          Jamat is a bonus 🌟. Miss a prayer or task → streak resets.
+          Jamat is a bonus. Miss a prayer or task → streak resets.
         </p>
-      </div>
+      </section>
 
       {/* History teaser */}
       <HistoryTeaserCard
@@ -366,155 +386,176 @@ export default function DeenPage() {
         accent="gold"
       />
 
-      {/* 5 Daily Prayers */}
-      <div className="nafs-card p-4 space-y-2">
-        <div className="flex items-center justify-between mb-2">
-          <p className="section-header">🕌 5 Daily Prayers</p>
-          <span className="text-xs text-gold font-bold tabular-nums">
-            {PRAYERS.reduce((s, p) => s + prayers[p], 0)}/10
-          </span>
-        </div>
-        <p className="text-[10px] text-muted-foreground -mt-1 mb-1">1 pt alone · 2 pts in jamat</p>
-        {PRAYERS.map((p) => (
-          <PrayerRow key={p} name={p} status={prayers[p]} emoji={PRAYER_EMOJIS[p]} onTap={() => cyclePrayer(p)} />
-        ))}
-      </div>
+      <div className="page-grid-2 items-start">
+        {/* 5 Daily Prayers */}
+        <section className="min-w-0" aria-labelledby="deen-prayers">
+          <div className="section-row">
+            <h2 id="deen-prayers" className="section-header">5 Daily Prayers</h2>
+            <span className="badge badge-gold tabular-nums">{prayerPoints}/10</span>
+          </div>
+          <div className="nafs-card list-group">
+            {PRAYERS.map((p) => (
+              <PrayerRow key={p} name={p} status={prayers[p]} onTap={cyclePrayer} />
+            ))}
+          </div>
+          <p className="field-hint px-1">1 pt alone · 2 pts in jamat</p>
+        </section>
 
-      {/* Custom deen items */}
-      <div className="nafs-card p-4 space-y-2">
-        <div className="flex items-center justify-between mb-2">
-          <p className="section-header">⭐ My Deen items</p>
-          <button onClick={() => setShowAdd(!showAdd)}
-            className="text-xs text-gold flex items-center gap-1 hover:text-gold-light">
-            <Plus size={12} /> Add
-          </button>
-        </div>
+        {/* Custom deen items */}
+        <section className="min-w-0" aria-labelledby="deen-items">
+          <div className="section-row">
+            <h2 id="deen-items" className="section-header">My Deen items</h2>
+            <button type="button" onClick={() => setShowAdd(true)}
+              className="btn btn-ghost btn-sm -mr-2 text-gold">
+              <Plus size={15} aria-hidden /> Add
+            </button>
+          </div>
 
-        {/* Add panel */}
-        {showAdd && (
-          <div className="space-y-3 p-3 rounded-xl border border-white/10 bg-white/5">
-            <p className="text-xs font-semibold text-foreground">Quick add</p>
-            <div className="flex flex-wrap gap-1.5 max-h-44 overflow-y-auto scrollbar-hide">
-              {SUGGESTED.filter((s) => !items.find((x) => x.name === s.name)).map((s) => (
-                <button key={s.name} onClick={() => addSuggested(s)}
-                  className="rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-xs text-foreground
-                             hover:border-gold/40 hover:bg-gold/10 transition-all flex items-center gap-1.5">
-                  <span>{s.emoji}</span>
-                  <span>{s.name}</span>
-                  <span className="text-[9px] text-gold/80">{s.score_weight}pt</span>
+          {items.length === 0 ? (
+            <EmptyState
+              icon={<Sparkles size={24} />}
+              title="No items yet"
+              description="Tap Add to track Quran, Dhikr, Tahajjud, Sadaqah, etc."
+              action={
+                <button type="button" onClick={() => setShowAdd(true)} className="btn btn-gold">
+                  <Plus size={16} aria-hidden /> Add item
                 </button>
+              }
+            />
+          ) : (
+            <div className="space-y-2">
+              {items.map((item, i) => (
+                <DeenItemRow key={i} item={item}
+                  onUpdate={(patch) => updateItem(i, patch)}
+                  onRemove={() => removeItem(i)} />
               ))}
             </div>
+          )}
+        </section>
+      </div>
 
-            <div className="border-t border-white/10 pt-3 space-y-2">
-              <p className="text-xs font-semibold text-foreground">Or create custom</p>
-              <div className="flex gap-2">
-                <input type="text" value={customEmoji} onChange={(e) => setCustomEmoji(e.target.value)}
-                  className="log-input w-12 text-center text-lg" maxLength={2} />
-                <input type="text" value={customName} onChange={(e) => setCustomName(e.target.value)}
-                  placeholder="Item name…" className="log-input flex-1 text-sm" />
-              </div>
-
-              <div>
-                <label className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1 block">Type</label>
-                <div className="grid grid-cols-2 gap-1.5">
-                  {(['boolean', 'count'] as const).map((t) => (
-                    <button key={t} onClick={() => setCustomType(t)}
-                      className={cn('rounded-lg border py-2 text-xs font-semibold',
-                        customType === t ? 'border-primary bg-primary/20 text-primary' : 'border-white/10 bg-white/5 text-muted-foreground'
-                      )}>
-                      {t === 'boolean' ? 'Yes / No' : 'Counter'}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div>
-                <label className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1 block">
-                  Score weight (how many pts when done)
-                </label>
-                <div className="flex gap-1.5">
-                  {[1, 2, 3, 4, 5].map((w) => (
-                    <button key={w} onClick={() => setCustomScore(w)}
-                      className={cn('flex-1 rounded-lg border py-2 text-sm font-bold',
-                        customScore === w ? 'border-gold bg-gold/20 text-gold' : 'border-white/10 bg-white/5 text-muted-foreground'
-                      )}>
-                      {w}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {customType === 'count' && (
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1 block">Target</label>
-                    <input type="number" value={customTarget} min={1}
-                      onChange={(e) => setCustomTarget(Number(e.target.value))}
-                      className="log-input text-sm" />
-                  </div>
-                  <div>
-                    <label className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1 block">Unit</label>
-                    <input type="text" value={customUnit}
-                      onChange={(e) => setCustomUnit(e.target.value)}
-                      placeholder="pages, mins…" className="log-input text-sm" />
-                  </div>
-                </div>
-              )}
-
-              <div className="flex gap-2 pt-1">
-                <button onClick={() => setShowAdd(false)}
-                  className="flex-1 rounded-lg border border-white/10 py-2 text-xs text-muted-foreground">Cancel</button>
-                <button onClick={addCustom} disabled={!customName.trim()}
-                  className="flex-1 rounded-lg bg-primary py-2 text-xs font-semibold text-white disabled:opacity-40">
-                  Add ({customScore}pt)
-                </button>
+      {/* Add panel */}
+      <Sheet open={showAdd} onClose={closeAdd} title="Add Deen item"
+        footer={<>
+          <button type="button" onClick={closeAdd} className="btn btn-secondary flex-1">Cancel</button>
+          <button type="button" onClick={addCustom} disabled={!customName.trim()}
+            className="btn btn-gold flex-1">
+            Add ({customScore}pt)
+          </button>
+        </>}>
+        <div className="space-y-5">
+          {availableSuggestions.length > 0 && (
+            <div>
+              <p className="field-label">Quick add</p>
+              <div className="flex flex-wrap gap-2">
+                {availableSuggestions.map((s) => (
+                  <button key={s.name} type="button" onClick={() => addSuggested(s)}
+                    className="chip min-h-[44px] text-foreground">
+                    <span aria-hidden>{s.emoji}</span>
+                    <span>{s.name}</span>
+                    <span className="text-[11px] font-semibold text-gold">{s.score_weight}pt</span>
+                  </button>
+                ))}
               </div>
             </div>
+          )}
+
+          <div className="space-y-4">
+            <div>
+              <p className="field-label">Or create custom</p>
+              <div className="flex gap-2">
+                <input type="text" value={customEmoji} onChange={(e) => setCustomEmoji(e.target.value)}
+                  aria-label="Emoji" maxLength={2}
+                  className="log-input w-14 flex-shrink-0 px-0 text-center text-lg" />
+                <input type="text" value={customName} onChange={(e) => setCustomName(e.target.value)}
+                  placeholder="Item name…" aria-label="Item name" autoCapitalize="sentences"
+                  enterKeyHint="done"
+                  className="log-input min-w-0 flex-1" />
+              </div>
+            </div>
+
+            <div>
+              <p className="field-label" id="deen-type">Type</p>
+              <div className="segmented" role="tablist" aria-labelledby="deen-type">
+                {(['boolean', 'count'] as const).map((t) => (
+                  <button key={t} type="button" role="tab" aria-selected={customType === t}
+                    onClick={() => setCustomType(t)}
+                    className="segmented-item min-h-[44px]">
+                    {t === 'boolean' ? 'Yes / No' : 'Counter'}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <p className="field-label" id="deen-weight">Score weight (how many pts when done)</p>
+              <div className="grid grid-cols-5 gap-2" role="group" aria-labelledby="deen-weight">
+                {[1, 2, 3, 4, 5].map((w) => (
+                  <button key={w} type="button" aria-pressed={customScore === w}
+                    onClick={() => setCustomScore(w)}
+                    className={cn('pressable flex min-h-[44px] items-center justify-center rounded-xl border text-[15px] font-bold tabular-nums',
+                      customScore === w ? 'border-gold/60 bg-gold/20 text-gold' : 'border-white/10 bg-white/5 text-muted-foreground'
+                    )}>
+                    {w}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {customType === 'count' && (
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="field-label" htmlFor="deen-target">Target</label>
+                  <input id="deen-target" type="number" inputMode="numeric" value={customTarget} min={1}
+                    onChange={(e) => setCustomTarget(Number(e.target.value))}
+                    className="log-input tabular-nums" />
+                </div>
+                <div>
+                  <label className="field-label" htmlFor="deen-unit">Unit</label>
+                  <input id="deen-unit" type="text" value={customUnit}
+                    onChange={(e) => setCustomUnit(e.target.value)}
+                    placeholder="pages, mins…" autoCapitalize="none" className="log-input" />
+                </div>
+              </div>
+            )}
           </div>
-        )}
-
-        {items.length === 0 && !showAdd && (
-          <p className="text-xs text-muted-foreground text-center py-3">
-            No items yet. Tap +Add to track Quran, Dhikr, Tahajjud, Sadaqah, etc.
-          </p>
-        )}
-
-        {items.map((item, i) => (
-          <DeenItemRow key={i} item={item}
-            onUpdate={(patch) => updateItem(i, patch)}
-            onRemove={() => removeItem(i)} />
-        ))}
-      </div>
+        </div>
+      </Sheet>
     </div>
   )
 }
 
-function PrayerRow({ name, status, emoji, onTap }: {
-  name: string; status: PrayerStatus; emoji: string; onTap: () => void
+const PRAYER_LABELS = ['Tap to mark', 'Prayed alone', 'In jamat']
+const PRAYER_TONES = ['', 'bg-emerald-500/10', 'bg-gold/[0.12]']
+
+const PrayerRow = memo(function PrayerRow({ name, status, onTap }: {
+  name: string; status: PrayerStatus; onTap: (name: string) => void
 }) {
-  const labels = ['Tap to mark', 'Prayed alone', 'In jamat ⭐']
-  const colors = [
-    'border-white/10 bg-white/5',
-    'border-emerald-500/30 bg-emerald-500/10',
-    'border-gold/40 bg-gold/15',
-  ]
+  const Icon = PRAYER_ICONS[name] ?? Star
   return (
-    <button onClick={onTap}
-      className={cn('w-full flex items-center gap-3 rounded-xl border p-3 transition-all active:scale-95', colors[status])}>
-      <span className="text-lg">{emoji}</span>
-      <div className="flex-1 text-left">
-        <p className="font-semibold text-sm text-foreground">{name}</p>
-        <p className="text-[10px] text-muted-foreground mt-0.5">{labels[status]}</p>
+    <button type="button" onClick={() => onTap(name)}
+      aria-label={`${name}: ${PRAYER_LABELS[status]}, ${status} points. Tap to change.`}
+      className={cn('list-row', PRAYER_TONES[status])}>
+      <span className={cn('icon-tile',
+        status === 2 ? 'icon-tile-gold'
+        : status === 1 ? 'border-emerald-400/25 bg-emerald-500/10 text-emerald-300' : 'text-muted-foreground'
+      )} aria-hidden>
+        <Icon size={18} />
+      </span>
+      <div className="min-w-0 flex-1">
+        <p className="list-row-title font-semibold">{name}</p>
+        <p className="list-row-sub">{PRAYER_LABELS[status]}</p>
       </div>
-      <div className="flex gap-0.5">
-        <div className={cn('h-2.5 w-2.5 rounded-full', status >= 1 ? 'bg-emerald-400' : 'bg-white/15')} />
-        <div className={cn('h-2.5 w-2.5 rounded-full', status >= 2 ? 'bg-gold' : 'bg-white/15')} />
+      <div className="flex flex-shrink-0 gap-1" aria-hidden>
+        <span className={cn('h-2.5 w-2.5 rounded-full transition-colors', status >= 1 ? 'bg-emerald-400' : 'bg-white/15')} />
+        <span className={cn('h-2.5 w-2.5 rounded-full transition-colors', status >= 2 ? 'bg-gold' : 'bg-white/15')} />
       </div>
-      <span className="text-xs font-bold tabular-nums w-7 text-right text-foreground">{status}pt</span>
+      <span className="w-8 flex-shrink-0 text-right text-[13px] font-bold tabular-nums text-foreground" aria-hidden>
+        {status}pt
+      </span>
     </button>
   )
-}
+})
 
 function DeenItemRow({ item, onUpdate, onRemove }: {
   item: DeenItem; onUpdate: (p: Partial<DeenItem>) => void; onRemove: () => void
@@ -525,32 +566,43 @@ function DeenItemRow({ item, onUpdate, onRemove }: {
     const target = item.target ?? 1
     const reached = value >= target
     return (
-      <div className={cn('rounded-xl border p-3 transition-all',
-        reached ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-white/10 bg-white/5'
+      <div className={cn('rounded-2xl border p-3 transition-colors',
+        reached ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-white/10 bg-white/[0.04]'
       )}>
         <div className="flex items-center gap-3">
-          <span className="text-lg">{item.emoji}</span>
-          <div className="flex-1 min-w-0">
-            <p className="font-semibold text-sm text-foreground truncate">{item.name}</p>
-            <p className="text-[10px] text-muted-foreground">
-              {value}/{target} {item.unit} · {item.score_weight}pt {reached && '✓'}
+          <span className="w-7 flex-shrink-0 text-center text-xl" aria-hidden>{item.emoji}</span>
+          <div className="min-w-0 flex-1">
+            <p className="truncate text-[15px] font-semibold text-foreground">{item.name}</p>
+            <p className="truncate text-xs tabular-nums text-muted-foreground">
+              {value}/{target} {item.unit} · {item.score_weight}pt{reached && ' · done'}
             </p>
           </div>
-          <button onClick={() => onUpdate({ value: Math.max(0, value - 1) })}
-            className="h-8 w-8 rounded-lg border border-white/10 bg-white/5 text-foreground font-bold">−</button>
-          <span className="font-bold tabular-nums text-gold w-8 text-center">{value}</span>
-          <button onClick={() => onUpdate({ value: value + 1 })}
-            className="h-8 w-8 rounded-lg border border-white/10 bg-white/5 text-foreground font-bold">+</button>
-          <button onClick={onRemove} className="h-8 w-8 rounded-lg text-muted-foreground/40 hover:text-red-400 hover:bg-red-500/10">
-            <X size={12} className="mx-auto" />
+          <button type="button" onClick={onRemove} aria-label={`Remove ${item.name}`}
+            className="icon-btn -mr-1.5 active:text-red-300">
+            <X size={16} aria-hidden />
           </button>
         </div>
-        {target > 1 && (
-          <div className="mt-2 h-1 w-full rounded-full bg-white/10">
-            <div className={cn('h-full rounded-full transition-all', reached ? 'bg-emerald-400' : 'bg-gold')}
-              style={{ width: `${Math.min(100, (value / target) * 100)}%` }} />
+        <div className="mt-2 flex items-center gap-3">
+          <button type="button" onClick={() => onUpdate({ value: Math.max(0, value - 1) })}
+            disabled={value <= 0} aria-label={`Decrease ${item.name}`}
+            className="icon-btn icon-btn-solid">
+            <Minus size={18} aria-hidden />
+          </button>
+          <div className="min-w-0 flex-1">
+            <p className="text-center text-lg font-bold leading-none tabular-nums text-gold" aria-live="polite">{value}</p>
+            {target > 1 && (
+              <div className="progress-track mt-2">
+                <div className={cn('h-full rounded-full transition-[width] duration-300 ease-out', reached ? 'bg-emerald-400' : 'bg-gold')}
+                  style={{ width: `${Math.min(100, (value / target) * 100)}%` }} />
+              </div>
+            )}
           </div>
-        )}
+          <button type="button" onClick={() => onUpdate({ value: value + 1 })}
+            aria-label={`Increase ${item.name}`}
+            className="icon-btn icon-btn-solid border-gold/30 bg-gold/10 text-gold">
+            <Plus size={18} aria-hidden />
+          </button>
+        </div>
       </div>
     )
   }
@@ -558,28 +610,29 @@ function DeenItemRow({ item, onUpdate, onRemove }: {
   // BOOLEAN
   const done = item.done ?? false
   return (
-    <div className="flex items-center gap-1">
-      <button onClick={() => onUpdate({ done: !done })}
-        className={cn('flex-1 flex items-center gap-3 rounded-xl border p-3 transition-all active:scale-95',
-          done ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-white/10 bg-white/5'
-        )}>
-        <span className="text-lg">{item.emoji}</span>
-        <div className="flex-1 text-left">
-          <p className={cn('font-semibold text-sm', done ? 'text-emerald-300' : 'text-foreground')}>
+    <div className={cn('flex items-center rounded-2xl border pr-1.5 transition-colors',
+      done ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-white/10 bg-white/[0.04]'
+    )}>
+      <button type="button" onClick={() => onUpdate({ done: !done })} aria-pressed={done}
+        className="pressable-dim flex min-h-[60px] min-w-0 flex-1 items-center gap-3 rounded-2xl p-3 text-left">
+        <span className="w-7 flex-shrink-0 text-center text-xl" aria-hidden>{item.emoji}</span>
+        <span className="min-w-0 flex-1">
+          <span className={cn('block truncate text-[15px] font-semibold', done ? 'text-emerald-300' : 'text-foreground')}>
             {item.name}
-          </p>
-          <p className="text-[10px] text-muted-foreground mt-0.5">
-            {done ? `✓ Done · ${item.score_weight} pt` : `Tap when done · ${item.score_weight} pt`}
-          </p>
-        </div>
-        <div className={cn('h-6 w-6 rounded-full border-2 flex items-center justify-center',
-          done ? 'border-emerald-400 bg-emerald-400' : 'border-white/20'
-        )}>
-          {done && <span className="text-white text-xs">✓</span>}
-        </div>
+          </span>
+          <span className="block truncate text-xs text-muted-foreground">
+            {done ? `Done · ${item.score_weight} pt` : `Tap when done · ${item.score_weight} pt`}
+          </span>
+        </span>
+        <span className={cn('flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full border-2 transition-colors',
+          done ? 'border-emerald-400 bg-emerald-400 text-[#0b1a2b]' : 'border-white/25'
+        )} aria-hidden>
+          {done && <Check size={14} strokeWidth={3} />}
+        </span>
       </button>
-      <button onClick={onRemove} className="h-9 w-9 rounded-lg text-muted-foreground/40 hover:text-red-400 hover:bg-red-500/10">
-        <X size={14} className="mx-auto" />
+      <button type="button" onClick={onRemove} aria-label={`Remove ${item.name}`}
+        className="icon-btn active:text-red-300">
+        <X size={16} aria-hidden />
       </button>
     </div>
   )

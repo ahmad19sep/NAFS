@@ -2,6 +2,7 @@
 
 import { useState } from 'react'
 import { Eye, EyeOff } from 'lucide-react'
+import { cn } from '@/lib/utils'
 
 type Props = {
   value: string
@@ -31,16 +32,21 @@ export default function PasswordInput({
         required={required}
         minLength={minLength}
         autoComplete={autoComplete}
-        className={`log-input pr-12 ${className ?? ''}`}
+        autoCapitalize="none"
+        autoCorrect="off"
+        spellCheck={false}
+        className={cn('log-input pr-14', className)}
       />
+      {/* Centred with inset + auto margins (not a translate), so the pressed
+          scale of icon-btn does not make it jump. */}
       <button
         type="button"
         onClick={() => setShow((s) => !s)}
         aria-label={show ? 'Hide password' : 'Show password'}
-        className="absolute right-2 top-1/2 -translate-y-1/2 h-9 w-9 rounded-lg
-                   flex items-center justify-center text-muted-foreground
-                   hover:text-foreground hover:bg-white/5 transition-colors">
-        {show ? <EyeOff size={18} /> : <Eye size={18} />}
+        aria-pressed={show}
+        className="icon-btn absolute inset-y-0 right-0.5 my-auto"
+      >
+        {show ? <EyeOff size={18} aria-hidden /> : <Eye size={18} aria-hidden />}
       </button>
     </div>
   )

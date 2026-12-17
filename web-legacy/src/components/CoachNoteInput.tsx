@@ -44,9 +44,8 @@ export default function CoachNoteInput({ kind, subject, previous, prompt, placeh
   const requestId = useRef<string | null>(null)
 
   const linkTone = tone === 'orange'
-    ? 'text-orange-300 hover:text-orange-200'
-    : 'text-gold hover:text-gold/80'
-
+    ? 'text-orange-300 active:text-orange-200'
+    : 'text-gold active:text-gold/80'
   function start() {
     requestId.current = newRequestId()
     setError(null)
@@ -77,8 +76,8 @@ export default function CoachNoteInput({ kind, subject, previous, prompt, placeh
 
   if (saved) {
     return (
-      <p className="mt-1 flex items-center gap-1 text-[11px] text-emerald-300">
-        <Check size={11} /> Saved — the coach will remember.
+      <p role="status" className="mt-1 flex items-center gap-1.5 text-xs text-emerald-300">
+        <Check size={13} aria-hidden /> Saved — the coach will remember.
       </p>
     )
   }
@@ -86,35 +85,37 @@ export default function CoachNoteInput({ kind, subject, previous, prompt, placeh
   return (
     <div className="mt-1">
       {previous && (
-        <p className="text-[11px] text-muted-foreground leading-snug">
+        <p className="text-xs leading-snug text-muted-foreground">
           Last time you said:{' '}
           <span className="italic text-foreground/85">&ldquo;{previous.content}&rdquo;</span>
-          <span className="opacity-70"> · {previous.date}</span>
+          <span> · {previous.date}</span>
         </p>
       )}
 
       {!open ? (
-        <button onClick={start} className={cn('text-[11px] font-semibold', linkTone)}>
+        // 44px tap target without pushing the card's rhythm apart.
+        <button type="button" onClick={start}
+          className={cn('pressable-dim -my-2 inline-flex min-h-[44px] items-center text-xs font-semibold', linkTone)}>
           {previous ? 'Same thing again? Tell the coach' : prompt}
         </button>
       ) : (
-        <div className="mt-1.5 space-y-1.5">
+        <div className="mt-2 space-y-2">
           <textarea
             value={text}
             onChange={(e) => setText(e.target.value)}
             rows={2}
             autoFocus
             placeholder={placeholder}
-            className="log-input w-full resize-none text-sm"
+            aria-label={prompt}
+            className="log-input"
           />
-          <div className="flex items-center gap-3">
-            <button onClick={save} disabled={!text.trim() || saving}
-              className="flex items-center gap-1 rounded-lg bg-gold px-3 py-1.5 text-[11px] font-semibold text-[#0b1a2b]
-                         transition-all active:scale-95 disabled:opacity-40">
-              {saving ? <Loader2 size={12} className="animate-spin" /> : 'Save'}
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" onClick={save} disabled={!text.trim() || saving}
+              className="btn btn-gold btn-sm min-w-[72px]">
+              {saving ? <Loader2 size={14} className="animate-spin" aria-label="Saving" /> : 'Save'}
             </button>
-            <button onClick={() => setOpen(false)} className="text-[11px] text-muted-foreground">Cancel</button>
-            {error && <span className="text-[11px] text-red-400">{error}</span>}
+            <button type="button" onClick={() => setOpen(false)} className="btn btn-ghost btn-sm">Cancel</button>
+            {error && <span role="alert" className="text-xs font-medium text-red-300">{error}</span>}
           </div>
         </div>
       )}

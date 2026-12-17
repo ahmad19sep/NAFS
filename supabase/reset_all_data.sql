@@ -20,10 +20,11 @@
 DELETE FROM auth.users;
 
 -- 2) Delete all uploaded files (avatars, dream images, photo proofs).
-DELETE FROM storage.objects
-WHERE bucket_id IN (
-  'avatars', 'dream-images', 'log-photos', 'challenge-photos', 'voice-notes'
-);
+--    Supabase blocks deleting from storage.objects in SQL ("Direct deletion
+--    from storage tables is not allowed"), and that error rolls back the
+--    whole script. Empty the buckets by hand instead: dashboard → Storage →
+--    open each bucket (avatars, dream-images, log-photos, challenge-photos,
+--    voice-notes) → select all → Delete.
 
 -- 3) Verify — both counts should be 0.
 SELECT

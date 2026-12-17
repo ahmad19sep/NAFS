@@ -5,7 +5,10 @@ export const dynamic = 'force-dynamic'
 import { useState, useRef, useEffect } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
-import { Mic, MicOff, Send, Plus, Check } from 'lucide-react'
+import { Mic, MicOff, Plus, Check, X, Sun, Moon, Scale, ArrowRight, Loader2, ListChecks } from 'lucide-react'
+import PageHeader from '@/components/ui/PageHeader'
+import EmptyState from '@/components/ui/EmptyState'
+import { Skeleton, SkeletonList } from '@/components/ui/Skeleton'
 import { cn, todayString } from '@/lib/utils'
 
 export default function CheckinPage() {
@@ -34,6 +37,7 @@ export default function CheckinPage() {
   const chunksRef = useRef<Blob[]>([])
 
   useEffect(() => {
+    router.prefetch('/dashboard')
     async function load() {
       const { data: { user } } = await supabase.auth.getUser()
       if (!user) { router.push('/auth'); return }
@@ -169,205 +173,248 @@ export default function CheckinPage() {
     setRecording(false)
   }
 
-  if (loading) return <div className="flex items-center justify-center min-h-screen"><div className="text-muted-foreground">Loading…</div></div>
+  const doneCount = tasks.filter((t) => t.done).length
+
+  if (loading) return (
+    <div className="page-shell-narrow page-stack" aria-busy="true" aria-label="Loading check-in">
+      <div className="page-header">
+        <div className="space-y-2">
+          <Skeleton className="h-7 w-44" />
+          <Skeleton className="h-4 w-56 opacity-70" />
+        </div>
+      </div>
+      <Skeleton className="h-[46px] w-full rounded-xl" />
+      <div className="space-y-2">
+        <Skeleton className="h-5 w-60" />
+        <Skeleton className="h-3.5 w-48 opacity-70" />
+      </div>
+      <SkeletonList rows={3} />
+      <Skeleton className="h-[52px] w-full rounded-2xl" />
+    </div>
+  )
 
   return (
-    <div className="mx-auto max-w-md px-4 space-y-6">
+    <div className="page-shell-narrow page-stack">
       {/* Header */}
-      <div className="pt-3">
-        <p className="text-xs text-muted-foreground">
-          {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}
-        </p>
-        <h1 className="text-2xl font-bold text-foreground">Daily Check-in</h1>
-        <p className="text-sm text-muted-foreground tabular-nums">
-          {new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}
-        </p>
-      </div>
+      <PageHeader
+        title="Daily Check-in"
+        subtitle={new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}
+        actions={
+          <span className="badge tabular-nums">
+            {new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: true })}
+          </span>
+        }
+      />
 
       {/* Tab switcher */}
-      <div className="flex rounded-2xl border border-white/10 bg-white/5 p-1">
-        <button onClick={() => setTab('morning')}
-          className={cn('flex-1 rounded-xl py-2.5 text-sm font-semibold transition-all',
-            tab === 'morning' ? 'bg-primary text-white' : 'text-muted-foreground hover:text-foreground'
-          )}>
-          ☀️ Morning plan
+      <div className="segmented" role="tablist" aria-label="Check-in">
+        <button type="button" role="tab" id="checkin-tab-morning" aria-controls="checkin-panel"
+          aria-selected={tab === 'morning'} onClick={() => setTab('morning')}
+          className="segmented-item min-h-[44px] px-2 text-sm">
+          <Sun size={16} aria-hidden className={tab === 'morning' ? 'text-gold' : undefined} /> Morning plan
         </button>
-        <button onClick={() => setTab('evening')}
-          className={cn('flex-1 rounded-xl py-2.5 text-sm font-semibold transition-all',
-            tab === 'evening' ? 'bg-primary text-white' : 'text-muted-foreground hover:text-foreground'
-          )}>
-          🌙 Evening review
+        <button type="button" role="tab" id="checkin-tab-evening" aria-controls="checkin-panel"
+          aria-selected={tab === 'evening'} onClick={() => setTab('evening')}
+          className="segmented-item min-h-[44px] px-2 text-sm">
+          <Moon size={16} aria-hidden className={tab === 'evening' ? 'text-gold' : undefined} /> Evening review
         </button>
       </div>
 
-      {/* Morning plan */}
-      {tab === 'morning' && (
-        <div className="space-y-4">
-          <div>
-            <p className="font-semibold text-foreground mb-1">What are your top tasks today?</p>
-            <p className="text-xs text-muted-foreground">Keep it to 3–5. You&apos;ll review them tonight.</p>
-          </div>
+      <div id="checkin-panel" role="tabpanel" aria-labelledby={`checkin-tab-${tab}`}>
 
-          {/* Task list */}
-          <div className="space-y-2">
-            {tasks.map((task, i) => (
-              <button key={i} onClick={() => toggleTask(i)}
-                className={cn('flex items-center gap-3 w-full nafs-card p-4 text-left transition-all',
-                  task.done && 'border-emerald-500/30 bg-emerald-500/5'
-                )}>
-                <div className={cn('h-6 w-6 rounded-full border-2 flex-shrink-0 flex items-center justify-center transition-all',
-                  task.done ? 'border-emerald-400 bg-emerald-400' : 'border-white/30'
-                )}>
-                  {task.done && <Check size={14} className="text-white" />}
-                </div>
-                <span className={cn('text-sm flex-1', task.done && 'line-through text-muted-foreground')}>
-                  {task.text}
-                </span>
-                <button onClick={(e) => { e.stopPropagation(); removeTask(i) }}
-                  className="text-muted-foreground hover:text-red-400 text-sm">✕</button>
-              </button>
-            ))}
-          </div>
-
-          {/* Add task */}
-          {tasks.length < 7 && (
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={newTask}
-                onChange={(e) => setNewTask(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && addTask()}
-                placeholder="Add a task…"
-                className="log-input flex-1"
-              />
-              <button onClick={addTask} disabled={!newTask.trim()}
-                className="flex h-12 w-12 items-center justify-center rounded-xl bg-primary text-white
-                           disabled:opacity-40 hover:bg-teal-light transition-all active:scale-95">
-                <Plus size={20} />
-              </button>
+        {/* Morning plan */}
+        {tab === 'morning' && (
+          <div className="space-y-4">
+            <div className="px-1">
+              <h2 className="section-title">What are your top tasks today?</h2>
+              <p className="mt-1 text-[13px] text-muted-foreground">Keep it to 3–5. You&apos;ll review them tonight.</p>
             </div>
-          )}
 
-          {tasks.length === 0 && (
-            <p className="text-center text-sm text-muted-foreground py-4">
-              Add at least one task to plan your day.
-            </p>
-          )}
-
-          <button onClick={saveMorning}
-            className="w-full rounded-2xl bg-gradient-to-r from-primary to-teal-light py-4
-                       font-bold text-white shadow-lg transition-all hover:opacity-90 active:scale-95">
-            Save morning plan →
-          </button>
-        </div>
-      )}
-
-      {/* Evening review */}
-      {tab === 'evening' && (
-        <div className="space-y-5">
-          {!aiVerdict ? (
-            <>
-              <div>
-                <p className="font-semibold text-foreground mb-1">Tell me about your day</p>
-                <p className="text-xs text-muted-foreground">
-                  Speak or type — what did you do, what did you skip, how did you feel?
-                  AI will compare it to your goals and habits.
-                </p>
-              </div>
-
-              {/* Tasks review */}
-              {tasks.length > 0 && (
-                <div className="nafs-card p-4 space-y-2">
-                  <p className="section-header mb-2">Morning tasks — did you do them?</p>
-                  {tasks.map((task, i) => (
-                    <button key={i} onClick={() => toggleTask(i)}
-                      className="flex items-center gap-3 w-full text-left">
-                      <div className={cn('h-5 w-5 rounded-full border-2 flex-shrink-0 flex items-center justify-center',
+            {/* Task list */}
+            {tasks.length > 0 ? (
+              <ul className="nafs-card list-group">
+                {tasks.map((task, i) => (
+                  <li key={i} className="flex items-stretch">
+                    <button type="button" onClick={() => toggleTask(i)}
+                      role="checkbox" aria-checked={task.done}
+                      className={cn('list-row min-w-0 flex-1 pr-1', task.done && 'bg-emerald-500/[0.06]')}>
+                      <span aria-hidden className={cn('flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full border-2 transition-colors',
                         task.done ? 'border-emerald-400 bg-emerald-400' : 'border-white/30'
                       )}>
-                        {task.done && <span className="text-white text-xs">✓</span>}
-                      </div>
-                      <span className={cn('text-sm', task.done && 'line-through text-muted-foreground')}>{task.text}</span>
+                        {task.done && <Check size={14} strokeWidth={3} className="text-[#0b1a2b]" />}
+                      </span>
+                      <span className={cn('min-w-0 flex-1 text-[15px] leading-snug [overflow-wrap:anywhere]',
+                        task.done ? 'text-muted-foreground line-through' : 'text-foreground')}>
+                        {task.text}
+                      </span>
                     </button>
-                  ))}
-                </div>
-              )}
+                    <button type="button" onClick={() => removeTask(i)}
+                      aria-label={`Remove task: ${task.text}`}
+                      className="icon-btn my-auto mr-1.5 active:text-red-300">
+                      <X size={18} aria-hidden />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <EmptyState
+                icon={<ListChecks size={24} />}
+                title="No tasks yet"
+                description="Add at least one task to plan your day."
+              />
+            )}
 
-              {/* Voice / text input */}
-              <div className="relative">
-                <textarea
-                  value={eveningText}
-                  onChange={(e) => setEveningText(e.target.value)}
-                  placeholder="Today I worked on… I missed… I felt… The hardest part was…"
-                  rows={6}
-                  className="log-input resize-none pr-14"
+            {/* Add task */}
+            {tasks.length < 7 && (
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={newTask}
+                  onChange={(e) => setNewTask(e.target.value)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) addTask() }}
+                  placeholder="Add a task…"
+                  aria-label="Add a task"
+                  enterKeyHint="done"
+                  className="log-input min-w-0 flex-1"
                 />
-                <button
-                  onClick={recording ? stopSpeech : startSpeechRecognition}
-                  className={cn(
-                    'absolute bottom-3 right-3 flex h-10 w-10 items-center justify-center rounded-xl transition-all',
-                    recording
-                      ? 'bg-red-500 text-white animate-pulse'
-                      : 'bg-primary/20 text-primary hover:bg-primary/30'
-                  )}>
-                  {recording ? <MicOff size={18} /> : <Mic size={18} />}
+                <button type="button" onClick={addTask} disabled={!newTask.trim()} aria-label="Add task"
+                  className="btn btn-teal h-12 w-12 flex-shrink-0 px-0">
+                  <Plus size={20} aria-hidden />
                 </button>
               </div>
+            )}
 
-              {recording && (
-                <p className="text-center text-sm text-red-400 animate-pulse">🎙️ Recording… tap mic to stop</p>
-              )}
+            <button type="button" onClick={saveMorning}
+              className="btn btn-gold btn-lg btn-block">
+              Save morning plan <ArrowRight size={18} aria-hidden />
+            </button>
+          </div>
+        )}
 
-              <button
-                onClick={submitEvening}
-                disabled={!eveningText.trim() || submitting}
-                className="w-full rounded-2xl bg-gradient-to-r from-primary to-teal-light py-4
-                           font-bold text-white shadow-lg transition-all hover:opacity-90
-                           disabled:opacity-40 active:scale-95">
-                {submitting ? 'AI is analyzing your day…' : 'Get AI verdict →'}
-              </button>
-            </>
-          ) : (
-            /* AI verdict */
-            <div className="space-y-4 pb-8">
-              <div className="nafs-card border-gold/30 p-5">
-                <div className="flex items-center gap-2 mb-3">
-                  <span className="text-xl">⚖️</span>
-                  <p className="font-bold text-gold">Today&apos;s Verdict</p>
+        {/* Evening review */}
+        {tab === 'evening' && (
+          <div className="space-y-4">
+            {!aiVerdict ? (
+              <>
+                <div className="px-1">
+                  <h2 className="section-title">Tell me about your day</h2>
+                  <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
+                    Speak or type — what did you do, what did you skip, how did you feel?
+                    AI will compare it to your goals and habits.
+                  </p>
                 </div>
-                <p className="text-sm text-foreground leading-relaxed whitespace-pre-wrap">{aiVerdict}</p>
-              </div>
 
-              {tasks.length > 0 && (
-                <div className="nafs-card p-4">
-                  <p className="section-header mb-3">Task completion</p>
-                  <div className="flex items-center gap-3">
-                    <div className="text-3xl font-bold text-gold tabular-nums">
-                      {tasks.filter((t) => t.done).length}/{tasks.length}
+                {/* Tasks review */}
+                {tasks.length > 0 && (
+                  <section>
+                    <div className="section-row">
+                      <h3 className="section-header">Morning tasks — did you do them?</h3>
+                      <span className="badge tabular-nums">{doneCount}/{tasks.length}</span>
                     </div>
-                    <div className="flex-1">
-                      <div className="h-2 w-full rounded-full bg-white/10">
-                        <div className="h-full rounded-full bg-gold transition-all"
-                          style={{ width: `${tasks.length ? (tasks.filter((t) => t.done).length / tasks.length) * 100 : 0}%` }} />
+                    <div className="nafs-card list-group">
+                      {tasks.map((task, i) => (
+                        <button key={i} type="button" onClick={() => toggleTask(i)}
+                          role="checkbox" aria-checked={task.done}
+                          className="list-row min-h-[48px]">
+                          <span aria-hidden className={cn('flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full border-2 transition-colors',
+                            task.done ? 'border-emerald-400 bg-emerald-400' : 'border-white/30'
+                          )}>
+                            {task.done && <Check size={12} strokeWidth={3} className="text-[#0b1a2b]" />}
+                          </span>
+                          <span className={cn('min-w-0 flex-1 text-[15px] leading-snug [overflow-wrap:anywhere]',
+                            task.done ? 'text-muted-foreground line-through' : 'text-foreground')}>{task.text}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </section>
+                )}
+
+                {/* Voice / text input */}
+                <div className="relative">
+                  <textarea
+                    value={eveningText}
+                    onChange={(e) => setEveningText(e.target.value)}
+                    placeholder="Today I worked on… I missed… I felt… The hardest part was…"
+                    aria-label="Tell me about your day"
+                    rows={6}
+                    className="log-input pb-14"
+                  />
+                  <button
+                    type="button"
+                    onClick={recording ? stopSpeech : startSpeechRecognition}
+                    aria-label={recording ? 'Stop recording' : 'Dictate with your voice'}
+                    aria-pressed={recording}
+                    className={cn(
+                      'pressable absolute bottom-2 right-2 flex h-11 w-11 items-center justify-center rounded-xl transition-colors',
+                      recording
+                        ? 'bg-red-500 text-white'
+                        : 'border border-white/10 bg-white/[0.08] text-foreground active:bg-white/[0.14]'
+                    )}>
+                    {recording ? <MicOff size={18} aria-hidden /> : <Mic size={18} aria-hidden />}
+                  </button>
+                </div>
+
+                {recording && (
+                  <div role="status" className="notice notice-error items-center">
+                    <span aria-hidden className="h-2 w-2 flex-shrink-0 animate-pulse rounded-full bg-red-400" />
+                    Recording… tap mic to stop
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={submitEvening}
+                  disabled={!eveningText.trim() || submitting}
+                  aria-busy={submitting}
+                  className="btn btn-gold btn-lg btn-block">
+                  {submitting
+                    ? <><Loader2 size={18} className="animate-spin" aria-hidden /> AI is analyzing your day…</>
+                    : <>Get AI verdict <ArrowRight size={18} aria-hidden /></>}
+                </button>
+              </>
+            ) : (
+              /* AI verdict */
+              <div className="anim-fade space-y-4">
+                <article className="nafs-card-gold p-5">
+                  <h2 className="mb-3 flex items-center gap-2 text-base font-bold text-gold">
+                    <Scale size={18} aria-hidden /> Today&apos;s Verdict
+                  </h2>
+                  <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-foreground [overflow-wrap:anywhere]">{aiVerdict}</p>
+                </article>
+
+                {tasks.length > 0 && (
+                  <div className="nafs-card p-4">
+                    <p className="section-header mb-3">Task completion</p>
+                    <div className="flex items-center gap-4">
+                      <div className="stat-value text-3xl text-gold">
+                        {doneCount}/{tasks.length}
                       </div>
-                      <p className="text-xs text-muted-foreground mt-1">tasks completed</p>
+                      <div className="min-w-0 flex-1">
+                        <div className="progress-track h-2">
+                          <div className="progress-fill"
+                            style={{ width: `${tasks.length ? (doneCount / tasks.length) * 100 : 0}%` }} />
+                        </div>
+                        <p className="mt-1.5 text-xs text-muted-foreground">tasks completed</p>
+                      </div>
                     </div>
                   </div>
-                </div>
-              )}
+                )}
 
-              <button onClick={() => setAiVerdict(null)}
-                className="w-full rounded-xl border border-white/10 py-3 text-sm text-muted-foreground hover:bg-white/5">
-                Edit evening notes
-              </button>
-              <button onClick={() => router.push('/dashboard')}
-                className="w-full rounded-xl bg-primary py-3 text-sm font-semibold text-white hover:bg-teal-light">
-                Back to home
-              </button>
-            </div>
-          )}
-        </div>
-      )}
+                <div className="flex flex-col gap-2 sm:flex-row-reverse">
+                  <button type="button" onClick={() => router.push('/dashboard')}
+                    className="btn btn-gold btn-block sm:flex-1">
+                    Back to home
+                  </button>
+                  <button type="button" onClick={() => setAiVerdict(null)}
+                    className="btn btn-secondary btn-block sm:flex-1">
+                    Edit evening notes
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

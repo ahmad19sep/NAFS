@@ -98,20 +98,22 @@ export default function PlanSteps({
 
   if (done) {
     return (
-      <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4">
+      <div role="status" className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4">
         <p className="flex items-center gap-1.5 text-sm font-semibold text-emerald-300">
-          <Check size={14} /> Plan in place
+          <Check size={16} aria-hidden /> Plan in place
         </p>
-        {plan.problem && <p className="mt-1 text-xs text-muted-foreground">{plan.problem}</p>}
+        {plan.problem && <p className="mt-1 text-[13px] leading-snug text-muted-foreground">{plan.problem}</p>}
         <ul className="mt-2 space-y-1">
           {plan.steps.map((s, i) => status[i] === 'added' && (
-            <li key={i} className="text-sm text-foreground"><span className="mr-1.5">{s.emoji}</span>{s.title}</li>
+            <li key={i} className="text-sm leading-snug text-foreground [overflow-wrap:anywhere]">
+              <span className="mr-1.5">{s.emoji}</span>{s.title}
+            </li>
           ))}
         </ul>
         <div className="mt-3 flex flex-wrap gap-2">
           {addedKinds.map((k) => (
-            <Link key={k} href={OPEN_LINKS[k].href} onClick={onNavigate}
-              className="rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-white transition-all hover:bg-teal-light active:scale-95">
+            <Link key={k} href={OPEN_LINKS[k].href} prefetch onClick={onNavigate}
+              className="btn btn-teal">
               Open {OPEN_LINKS[k].label}
             </Link>
           ))}
@@ -123,15 +125,15 @@ export default function PlanSteps({
   return (
     <div className="space-y-3">
       {showHeader && (plan.problem || plan.approach) && (
-        <div className="rounded-xl border border-white/10 bg-white/5 p-4">
+        <div className="surface-inset p-4">
           {plan.problem && (
             <>
-              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">The problem</p>
-              <p className="mt-0.5 text-sm font-semibold text-foreground">{plan.problem}</p>
+              <p className="section-header">The problem</p>
+              <p className="mt-1 text-[15px] font-semibold leading-snug text-foreground [overflow-wrap:anywhere]">{plan.problem}</p>
             </>
           )}
           {plan.approach && (
-            <p className="mt-2 text-xs leading-relaxed text-muted-foreground">{plan.approach}</p>
+            <p className="mt-2 text-[13px] leading-relaxed text-muted-foreground">{plan.approach}</p>
           )}
         </div>
       )}
@@ -142,31 +144,34 @@ export default function PlanSteps({
           const on = selected[i]
           return (
             <button key={i} type="button"
+              role="checkbox"
+              aria-checked={st === 'added' ? true : on}
+              aria-disabled={st === 'added' || busy}
               onClick={() => { if (st !== 'added' && !busy) setSelected((p) => p.map((v, j) => (j === i ? !v : v))) }}
-              className={cn('w-full rounded-xl border p-3 text-left transition-all',
+              className={cn('pressable w-full rounded-xl border p-3.5 text-left transition-colors',
                 st === 'added' ? 'border-emerald-500/40 bg-emerald-500/10'
                   : on ? 'border-white/15 bg-white/[0.06]' : 'border-white/10 bg-white/[0.02] opacity-60',
               )}>
-              <div className="flex items-start gap-2.5">
-                <span className="mt-0.5 flex-shrink-0 text-muted-foreground">
-                  {st === 'added' ? <Check size={16} className="text-emerald-400" />
-                    : st === 'adding' ? <Loader2 size={16} className="animate-spin text-gold" />
-                    : st === 'failed' ? <AlertCircle size={16} className="text-red-400" />
-                    : on ? <CheckSquare size={16} className="text-gold" /> : <Square size={16} />}
+              <div className="flex items-start gap-3">
+                <span className="mt-0.5 flex-shrink-0 text-muted-foreground" aria-hidden>
+                  {st === 'added' ? <Check size={20} className="text-emerald-400" />
+                    : st === 'adding' ? <Loader2 size={20} className="animate-spin text-gold" />
+                    : st === 'failed' ? <AlertCircle size={20} className="text-red-400" />
+                    : on ? <CheckSquare size={20} className="text-gold" /> : <Square size={20} />}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <div className="mb-1 flex items-center gap-2">
-                    <span className={cn('rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider',
+                  <div className="mb-1 flex min-w-0 items-center gap-2">
+                    <span className={cn('flex-shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider',
                       KIND_STYLE[s.kind])}>
                       {s.kind}
                     </span>
-                    <span className="truncate text-[11px] text-muted-foreground">{describeProposal(s)}</span>
+                    <span className="min-w-0 truncate text-xs text-muted-foreground">{describeProposal(s)}</span>
                   </div>
-                  <p className="text-sm font-semibold text-foreground">
+                  <p className="text-[15px] font-semibold leading-snug text-foreground [overflow-wrap:anywhere]">
                     <span className="mr-1.5">{s.emoji}</span>{s.title}
                   </p>
-                  <p className="mt-1 text-xs leading-relaxed text-muted-foreground">{s.reason}</p>
-                  {st === 'failed' && <p className="mt-1 text-[11px] text-red-400">Not added — will retry.</p>}
+                  <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">{s.reason}</p>
+                  {st === 'failed' && <p className="mt-1 text-xs font-medium text-red-300">Not added — will retry.</p>}
                 </div>
               </div>
             </button>
@@ -175,23 +180,21 @@ export default function PlanSteps({
       </div>
 
       {dropped > 0 && (
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-xs leading-snug text-muted-foreground">
           {dropped} suggested step{dropped === 1 ? '' : 's'} left out because {dropped === 1 ? 'it' : 'they'} could not be created as described.
         </p>
       )}
-      {error && <p className="text-xs text-red-400">{error}</p>}
+      {error && <div role="alert" className="notice notice-error">{error}</div>}
 
       <div className="flex gap-2">
-        <button onClick={addSelected} disabled={busy || toAdd === 0}
-          className="flex flex-[2] items-center justify-center gap-1.5 rounded-lg bg-primary py-2.5 text-sm
-                     font-semibold text-white transition-all hover:bg-teal-light active:scale-95 disabled:opacity-50">
-          {busy ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
+        <button type="button" onClick={addSelected} disabled={busy || toAdd === 0} aria-busy={busy}
+          className="btn btn-teal flex-[2] tabular-nums">
+          {busy ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <Check size={16} aria-hidden />}
           Add {toAdd} step{toAdd === 1 ? '' : 's'}
         </button>
         {onDiscard && (
-          <button onClick={onDiscard} disabled={busy}
-            className="flex-1 rounded-lg border border-white/10 py-2.5 text-sm text-muted-foreground
-                       transition-all hover:text-foreground active:scale-95 disabled:opacity-50">
+          <button type="button" onClick={onDiscard} disabled={busy}
+            className="btn btn-secondary flex-1">
             {discardLabel}
           </button>
         )}

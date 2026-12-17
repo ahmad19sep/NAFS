@@ -35,7 +35,7 @@ export async function POST() {
     await webpush.sendNotification(
       profile.push_subscription as any,
       JSON.stringify({
-        title: '🔔 Ascend is connected',
+        title: '🔔 NAFS is connected',
         body: `Notifications are working, ${(profile.name || '').split(' ')[0] || 'champion'}. Task reminders will arrive like this.`,
         icon: '/icons/icon-192x192.png',
         badge: '/icons/icon-72x72.png',

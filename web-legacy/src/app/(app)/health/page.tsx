@@ -2,11 +2,11 @@
 
 export const dynamic = 'force-dynamic'
 
-import { useState, useEffect, useMemo } from 'react'
+import { useState, useEffect, useMemo, useCallback, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { cn, todayString } from '@/lib/utils'
-import { Droplet, Footprints, Moon, Sun, Dumbbell, Scale, Ruler, Plus, Minus, X, Trash2, Sparkles, RefreshCw } from 'lucide-react'
+import { Droplet, Footprints, Moon, Sun, Dumbbell, Scale, Ruler, Plus, Minus, X, Trash2, Sparkles, RefreshCw, Check, HeartPulse } from 'lucide-react'
 import HistoryTeaserCard from '@/components/HistoryTeaserCard'
 import { computeHealthHistory } from '@/lib/history'
 import { computeBMI } from '@/lib/bmi'
@@ -18,7 +18,11 @@ import {
   makeSleepSessionId, sleepSessionMinutes, totalSleepMinutes, formatDuration,
 } from '@/lib/health'
 import MealsCard from '@/components/MealsCard'
-import { type Meal, ensureCoreMeals, mealsEaten } from '@/lib/food'
+import { type Meal, ensureCoreMeals } from '@/lib/food'
+import PageHeader from '@/components/ui/PageHeader'
+import EmptyState from '@/components/ui/EmptyState'
+import Sheet from '@/components/ui/Sheet'
+import { Skeleton, SkeletonCard } from '@/components/ui/Skeleton'
 
 // ============================================================
 // Page
@@ -415,9 +419,29 @@ export default function HealthPage() {
     router.push('/dashboard')
   }
 
+  const closeAddMetric = useCallback(() => setShowAddMetric(false), [])
+
+  const dateLabel = new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })
+
   if (loading) return (
-    <div className="flex items-center justify-center min-h-[60vh]">
-      <div className="h-8 w-8 rounded-full border-2 border-primary border-t-transparent animate-spin" />
+    <div className="page-shell page-stack" aria-busy="true" aria-label="Loading health">
+      <PageHeader title="Health" subtitle={"\u00A0"} />
+      <Skeleton className="h-[68px] w-full rounded-2xl" />
+      <div className="page-grid-2">
+        <Skeleton className="h-[104px] w-full rounded-2xl" />
+        <Skeleton className="h-[116px] w-full rounded-2xl" />
+      </div>
+      <div className="grid gap-4 md:grid-cols-2 md:items-start md:gap-5">
+        <div className="page-stack">
+          <SkeletonCard lines={3} className="p-5" />
+          <SkeletonCard lines={6} className="p-5" />
+        </div>
+        <div className="page-stack">
+          <SkeletonCard lines={2} className="p-5" />
+          <SkeletonCard lines={3} className="p-5" />
+          <SkeletonCard lines={2} className="p-5" />
+        </div>
+      </div>
     </div>
   )
 
@@ -429,75 +453,86 @@ export default function HealthPage() {
       const h = Number(setupHeight), w = Number(setupWeight)
       return h && w ? computeBMI(w, h) : null
     })()
+    // Editing an existing profile (opened from the BMI banner) can be backed
+    // out of; the first-time setup cannot.
+    const canCancel = !!heightCm && !!profileWeight
     return (
-      <div className="mx-auto max-w-md px-4 pb-8 pt-5">
-        <div className="text-center mb-6">
-          <div className="mx-auto h-14 w-14 rounded-2xl bg-red-500/15 border border-red-400/30 flex items-center justify-center text-2xl mb-3">
-            ❤️
+      <div className="page-shell-narrow">
+        <div className="mb-6 mt-2 text-center">
+          <div className="mx-auto mb-3 flex h-14 w-14 items-center justify-center rounded-2xl border border-red-400/30 bg-red-500/15 text-red-300" aria-hidden>
+            <HeartPulse size={26} />
           </div>
-          <h1 className="text-xl font-bold text-foreground">Set up your health profile</h1>
-          <p className="text-sm text-muted-foreground mt-1">
+          <h1 className="page-title">Set up your health profile</h1>
+          <p className="mx-auto mt-1.5 max-w-xs text-sm leading-relaxed text-muted-foreground">
             We&apos;ll ask once — these power your BMI banner and health insights.
           </p>
         </div>
 
-        <div className="nafs-card p-5 space-y-5">
+        <form className="nafs-card space-y-5 p-5" noValidate
+          onSubmit={(e) => { e.preventDefault(); if (!setupSaving) saveSetup() }}>
           {/* Height + Weight */}
           <div className="grid grid-cols-2 gap-3">
-            <div>
-              <label className="section-header mb-1.5 block flex items-center gap-1.5">
-                <Ruler size={11} /> Height
+            <div className="min-w-0">
+              <label htmlFor="setup-height" className="field-label flex items-center gap-1.5">
+                <Ruler size={13} aria-hidden /> Height
               </label>
               <div className="flex items-center gap-2">
-                <input type="number" value={setupHeight} onChange={(e) => setSetupHeight(e.target.value)}
+                <input id="setup-height" type="number" inputMode="decimal" value={setupHeight}
+                  onChange={(e) => setSetupHeight(e.target.value)}
                   placeholder="170" min={80} max={250}
-                  className="log-input flex-1 text-center text-lg font-bold" autoFocus />
-                <span className="text-muted-foreground text-xs">cm</span>
+                  className="log-input min-w-0 flex-1 px-2 text-center text-lg font-bold tabular-nums" autoFocus />
+                <span className="flex-shrink-0 text-[13px] text-muted-foreground">cm</span>
               </div>
             </div>
-            <div>
-              <label className="section-header mb-1.5 block flex items-center gap-1.5">
-                <Scale size={11} /> Weight
+            <div className="min-w-0">
+              <label htmlFor="setup-weight" className="field-label flex items-center gap-1.5">
+                <Scale size={13} aria-hidden /> Weight
               </label>
               <div className="flex items-center gap-2">
-                <input type="number" value={setupWeight} onChange={(e) => setSetupWeight(e.target.value)}
+                <input id="setup-weight" type="number" inputMode="decimal" value={setupWeight}
+                  onChange={(e) => setSetupWeight(e.target.value)}
                   placeholder="70" min={20} max={400} step="0.1"
-                  className="log-input flex-1 text-center text-lg font-bold" />
-                <span className="text-muted-foreground text-xs">kg</span>
+                  className="log-input min-w-0 flex-1 px-2 text-center text-lg font-bold tabular-nums" />
+                <span className="flex-shrink-0 text-[13px] text-muted-foreground">kg</span>
               </div>
             </div>
           </div>
 
-          {previewBmi && (
-            <div className={cn('rounded-xl border p-2.5 text-center',
-              previewBmi.tone === 'emerald' ? 'border-emerald-500/30 bg-emerald-500/10' :
-              previewBmi.tone === 'gold'    ? 'border-gold/30 bg-gold/10' :
-              previewBmi.tone === 'orange'  ? 'border-orange-500/30 bg-orange-500/10' :
-                                               'border-red-500/30 bg-red-500/10'
-            )}>
-              <p className="text-xs">
-                <span className="text-muted-foreground">BMI · </span>
-                <span className="font-bold tabular-nums">{previewBmi.value}</span>
-                <span className="ml-1 font-semibold">{previewBmi.emoji} {previewBmi.label}</span>
-              </p>
-            </div>
-          )}
+          {/* Height reserved so the button does not jump as the preview appears */}
+          <div className="min-h-[46px]">
+            {previewBmi && (
+              <div className={cn('rounded-xl border px-3 py-3 text-center', TONE_BOX[previewBmi.tone])}>
+                <p className="text-sm">
+                  <span className="text-muted-foreground">BMI · </span>
+                  <span className="font-bold tabular-nums">{previewBmi.value}</span>
+                  <span className="ml-1.5 font-semibold">{previewBmi.emoji} {previewBmi.label}</span>
+                </p>
+              </div>
+            )}
+          </div>
 
           {setupError && (
-            <div className="rounded-xl border border-red-500/30 bg-red-500/10 p-3 text-xs text-red-300">
-              <p className="font-semibold mb-1">Couldn&apos;t save</p>
-              <p className="opacity-80">{setupError}</p>
+            <div className="notice notice-error flex-col gap-0.5" role="alert">
+              <p className="font-semibold">Couldn&apos;t save</p>
+              <p>{setupError}</p>
             </div>
           )}
 
-          <button onClick={saveSetup} disabled={setupSaving}
-            className="w-full rounded-2xl bg-gradient-to-r from-primary to-teal-light py-3.5
-                       font-bold text-white shadow-lg disabled:opacity-50 active:scale-95">
-            {setupSaving ? 'Saving…' : 'Continue'}
-          </button>
-        </div>
+          <div className="flex gap-2">
+            {canCancel && (
+              <button type="button" onClick={() => { setSetupError(null); setShowSetup(false) }}
+                disabled={setupSaving} className="btn btn-secondary btn-lg flex-1">
+                Cancel
+              </button>
+            )}
+            <button type="submit" disabled={setupSaving} aria-busy={setupSaving}
+              className="btn btn-gold btn-lg flex-1">
+              {setupSaving ? 'Saving…' : 'Continue'}
+            </button>
+          </div>
+        </form>
 
-        <p className="text-center text-[10px] text-muted-foreground/60 mt-4">
+        <p className="mt-4 text-center text-xs text-muted-foreground">
           Change these any time from the Health page.
         </p>
       </div>
@@ -507,12 +542,6 @@ export default function HealthPage() {
   // ============================================================
   // Daily entry view
   // ============================================================
-  // Sleep and meals always count; the rest only while the user keeps them.
-  const optionalIds = ['water', 'steps', 'exercise'].filter((id) => !isHidden(id))
-  const optionalDone: Record<string, boolean> = {
-    water: water > 0, steps: !!steps, exercise,
-  }
-  const ateCount = mealsEaten(meals)
   // The same selector Home uses, fed from what is on screen rather than from
   // the saved row, so the count follows edits before they are saved. Home reads
   // the stored row through the identical function, so the two cannot drift.
@@ -530,80 +559,85 @@ export default function HealthPage() {
   )
   const tracked = progress.done
   const total = progress.total
+  const trackedPct = total > 0 ? Math.min(100, Math.round((tracked / total) * 100)) : 0
 
   return (
-    <div className="mx-auto max-w-md px-4 space-y-5 pb-8">
-      {/* Header */}
-      <div className="pt-3">
-        <p className="text-xs text-muted-foreground">
-          {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
-        </p>
-        <h1 className="text-2xl font-bold text-foreground">Health</h1>
-        <p className="text-sm text-muted-foreground mt-0.5">{tracked}/{total} logged today</p>
-      </div>
+    <div className="page-shell page-stack">
+      <PageHeader title="Health" subtitle={dateLabel} />
+
+      {/* Today's logging progress */}
+      <section className="nafs-card px-4 py-3.5" aria-label="Logged today">
+        <div className="flex items-baseline justify-between gap-3">
+          <p className="section-header">Logged today</p>
+          <p className="text-sm tabular-nums text-muted-foreground">
+            <span className="text-base font-bold text-foreground">{tracked}</span>/{total} logged today
+          </p>
+        </div>
+        <div className="progress-track mt-2.5" role="progressbar"
+          aria-valuemin={0} aria-valuemax={total} aria-valuenow={tracked}>
+          <div className="progress-fill" style={{ width: `${trackedPct}%` }} />
+        </div>
+      </section>
 
       {/* Someone saved today's health log elsewhere while this page was open.
           Neither version is discarded automatically — reloading shows theirs,
           and the entries here stay on screen until then. */}
       {conflict && (
-        <div className="rounded-2xl border border-orange-500/40 bg-orange-500/10 p-4">
-          <p className="text-sm font-semibold text-orange-300">Today was updated somewhere else</p>
-          <p className="text-xs text-muted-foreground mt-1 leading-relaxed">
+        <div className="rounded-2xl border border-orange-500/40 bg-orange-500/10 p-4" role="alert">
+          <p className="text-[15px] font-semibold text-orange-300">Today was updated somewhere else</p>
+          <p className="mt-1 text-[13px] leading-relaxed text-muted-foreground">
             Another device saved today&apos;s health log after this page loaded. Saving
             now would overwrite it, including anything it recorded that isn&apos;t on
             this screen. Reload to see the newer version, then re-enter anything missing.
           </p>
-          <button onClick={() => window.location.reload()}
-            className="mt-3 rounded-xl bg-primary px-4 py-2 text-sm font-semibold text-white
-                       hover:bg-teal-light transition-all active:scale-95">
+          <button type="button" onClick={() => window.location.reload()}
+            className="btn btn-teal mt-3">
             Reload today
           </button>
         </div>
       )}
 
-      {/* BMI banner */}
-      {bmi && (
-        <div className={cn(
-          'relative overflow-hidden rounded-2xl border p-4 flex items-center gap-4',
-          bmi.tone === 'emerald' ? 'border-emerald-500/30 bg-emerald-500/8' :
-          bmi.tone === 'gold'    ? 'border-gold/30 bg-gold/8' :
-          bmi.tone === 'orange'  ? 'border-orange-500/30 bg-orange-500/8' :
-                                    'border-red-500/30 bg-red-500/8'
-        )}>
-          <div className={cn(
-            'h-14 w-14 rounded-2xl flex items-center justify-center text-3xl flex-shrink-0 border',
-            bmi.tone === 'emerald' ? 'bg-emerald-500/15 border-emerald-500/30' :
-            bmi.tone === 'gold'    ? 'bg-gold/15 border-gold/30' :
-            bmi.tone === 'orange'  ? 'bg-orange-500/15 border-orange-500/30' :
-                                      'bg-red-500/15 border-red-500/30'
-          )}>{bmi.emoji}</div>
-          <div className="flex-1 min-w-0">
-            <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-              BMI · {profileWeight}kg / {heightCm}cm
-              {sleptMins > 0 && ` · slept ${formatDuration(sleptMins)}`}
-            </p>
-            <div className="flex items-baseline gap-2">
-              <p className={cn('text-3xl font-bold tabular-nums',
-                bmi.tone === 'emerald' ? 'text-emerald-400' :
-                bmi.tone === 'gold'    ? 'text-gold' :
-                bmi.tone === 'orange'  ? 'text-orange-400' :
-                                          'text-red-400'
-              )}>{bmi.value}</p>
-              <p className="text-sm font-bold text-foreground">{bmi.label}</p>
+      <div className={cn(bmi ? 'page-grid-2' : 'grid')}>
+        {/* BMI banner */}
+        {bmi && (
+          <div className={cn('flex min-w-0 items-center gap-3.5 rounded-2xl border p-4', TONE_BOX[bmi.tone])}>
+            <div className={cn(
+              'flex h-14 w-14 flex-shrink-0 items-center justify-center rounded-2xl border text-3xl',
+              TONE_TILE[bmi.tone]
+            )} aria-hidden>{bmi.emoji}</div>
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                BMI · {profileWeight}kg / {heightCm}cm
+                {sleptMins > 0 && ` · slept ${formatDuration(sleptMins)}`}
+              </p>
+              <div className="flex items-baseline gap-2">
+                <p className={cn('text-3xl font-bold tabular-nums', TONE_TEXT[bmi.tone])}>{bmi.value}</p>
+                <p className="truncate text-sm font-bold text-foreground">{bmi.label}</p>
+              </div>
+              <p className="mt-0.5 text-xs text-muted-foreground">Healthy range: 18.5 – 24.9</p>
             </div>
-            <p className="text-[10px] text-muted-foreground/80 mt-0.5">Healthy range: 18.5 – 24.9</p>
+            <button type="button"
+              onClick={() => {
+                setSetupHeight(String(heightCm ?? ''))
+                setSetupWeight(String(profileWeight ?? ''))
+                setShowSetup(true)
+              }}
+              aria-label="Edit height and weight"
+              className="icon-btn icon-btn-solid">
+              <Ruler size={18} aria-hidden />
+            </button>
           </div>
-          <button
-            onClick={() => {
-              setSetupHeight(String(heightCm ?? ''))
-              setSetupWeight(String(profileWeight ?? ''))
-              setShowSetup(true)
-            }}
-            className="h-8 w-8 rounded-lg border border-white/10 bg-white/5 flex items-center justify-center text-muted-foreground hover:bg-white/10 transition-colors flex-shrink-0">
-            <Ruler size={13} />
-          </button>
-        </div>
-      )}
+        )}
+
+        {/* History teaser */}
+        <HistoryTeaserCard
+          days={history}
+          title="Health history"
+          href="/history?tab=health"
+          emoji="❤️"
+          accent="red"
+        />
+      </div>
 
       {/* AI Health recommendation */}
       <AiHealthCard
@@ -619,406 +653,444 @@ export default function HealthPage() {
         addedKeys={addedKeys}
       />
 
-      {/* History teaser */}
-      <HistoryTeaserCard
-        days={history}
-        title="Health history"
-        href="/history?tab=health"
-        emoji="❤️"
-        accent="red"
-      />
-
-      {/* ---------- The two permanent metrics: sleep and meals ---------- */}
-
-      {/* Sleep — one card per period, so a night plus naps all count */}
-      {(() => {
-        const hrs = sleptMins / 60
-        const inRange = hrs >= 7 && hrs <= 9
-        return (
-          <div className="nafs-card p-5">
-            <div className="flex items-center gap-3 mb-4">
-              <div className="h-9 w-9 rounded-xl border border-indigo-400/20 bg-indigo-500/10 flex items-center justify-center">
-                <Moon size={16} className={inRange ? 'text-emerald-400' : 'text-indigo-400'} />
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-[15px] font-semibold text-foreground leading-tight">Sleep</p>
-                <p className="text-[11px] text-muted-foreground mt-0.5">
-                  {sleepSessions.length > 1
+      <div className="grid gap-4 md:grid-cols-2 md:items-start md:gap-5">
+        {/* ---------- The two permanent metrics: sleep and meals ---------- */}
+        <div className="page-stack min-w-0">
+          {/* Sleep — one card per period, so a night plus naps all count */}
+          {(() => {
+            const hrs = sleptMins / 60
+            const inRange = hrs >= 7 && hrs <= 9
+            return (
+              <section className="nafs-card p-4 sm:p-5" aria-label="Sleep">
+                <MetricHeader
+                  icon={<Moon size={18} />}
+                  tileClass={cn('border-indigo-400/20 bg-indigo-500/10', inRange ? 'text-emerald-400' : 'text-indigo-300')}
+                  title="Sleep"
+                  sub={sleepSessions.length > 1
                     ? `${sleepSessions.length} periods · goal 7–9 hrs`
                     : 'night sleep + naps · goal 7–9 hrs'}
-                </p>
-              </div>
-              <p className="tabular-nums">
-                <span className={cn('text-2xl font-semibold', inRange ? 'text-emerald-400' : 'text-foreground')}>
-                  {sleptMins > 0 ? formatDuration(sleptMins) : '—'}
-                </span>
-              </p>
-            </div>
+                  value={
+                    <span className={cn('text-2xl font-semibold', inRange ? 'text-emerald-400' : 'text-foreground')}>
+                      {sleptMins > 0 ? formatDuration(sleptMins) : '—'}
+                    </span>
+                  }
+                />
 
-            <div className="space-y-2.5">
-              {sleepSessions.map((s, i) => {
-                const mins = sleepSessionMinutes(s.start, s.end)
-                return (
-                  <div key={s.id} className="rounded-xl border border-white/10 bg-white/5 p-3">
-                    <div className="flex items-center justify-between mb-2">
-                      <p className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                        {i === 0 ? 'Sleep' : `Nap ${i}`}
-                      </p>
-                      <div className="flex items-center gap-2">
-                        <span className={cn('text-xs font-bold tabular-nums',
-                          mins == null ? 'text-muted-foreground/60' : 'text-indigo-300'
-                        )}>
-                          {mins == null ? 'set both times' : formatDuration(mins)}
-                        </span>
-                        <button onClick={() => removeSleepSession(s.id)}
-                          className="h-6 w-6 rounded-md flex items-center justify-center text-muted-foreground/40 hover:text-red-400 hover:bg-red-500/10 transition-colors"
-                          aria-label={`Remove sleep period ${i + 1}`}>
-                          <X size={11} />
-                        </button>
+                <div className="space-y-2.5">
+                  {sleepSessions.map((s, i) => {
+                    const mins = sleepSessionMinutes(s.start, s.end)
+                    return (
+                      <div key={s.id} className="surface-inset p-3">
+                        <div className="mb-1 flex items-center justify-between gap-2">
+                          <p className="section-header">{i === 0 ? 'Sleep' : `Nap ${i}`}</p>
+                          <div className="flex items-center gap-1">
+                            <span className={cn('text-[13px] font-bold tabular-nums',
+                              mins == null ? 'font-medium text-muted-foreground' : 'text-indigo-300'
+                            )}>
+                              {mins == null ? 'set both times' : formatDuration(mins)}
+                            </span>
+                            <button type="button" onClick={() => removeSleepSession(s.id)}
+                              className="icon-btn -my-1 -mr-2 active:text-red-300"
+                              aria-label={`Remove sleep period ${i + 1}`}>
+                              <X size={16} aria-hidden />
+                            </button>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-3">
+                          <div className="min-w-0">
+                            <label htmlFor={`sleep-start-${s.id}`} className="field-label flex items-center gap-1.5">
+                              <Moon size={12} aria-hidden /> Slept at
+                            </label>
+                            <input id={`sleep-start-${s.id}`} type="time" value={s.start}
+                              onChange={(e) => updateSleepSession(s.id, { start: e.target.value })}
+                              className="log-input min-w-0 px-2 text-center font-semibold tabular-nums" />
+                          </div>
+                          <div className="min-w-0">
+                            <label htmlFor={`sleep-end-${s.id}`} className="field-label flex items-center gap-1.5">
+                              <Sun size={12} aria-hidden /> Woke at
+                            </label>
+                            <input id={`sleep-end-${s.id}`} type="time" value={s.end}
+                              onChange={(e) => updateSleepSession(s.id, { end: e.target.value })}
+                              className="log-input min-w-0 px-2 text-center font-semibold tabular-nums" />
+                          </div>
+                        </div>
                       </div>
-                    </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1 flex items-center gap-1">
-                          <Moon size={10} /> Slept at
-                        </label>
-                        <input type="time" value={s.start}
-                          onChange={(e) => updateSleepSession(s.id, { start: e.target.value })}
-                          className="log-input text-center text-base font-semibold" />
-                      </div>
-                      <div>
-                        <label className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1 flex items-center gap-1">
-                          <Sun size={10} /> Woke at
-                        </label>
-                        <input type="time" value={s.end}
-                          onChange={(e) => updateSleepSession(s.id, { end: e.target.value })}
-                          className="log-input text-center text-base font-semibold" />
-                      </div>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
+                    )
+                  })}
+                </div>
 
-            <button onClick={addSleepSession}
-              className="mt-2.5 w-full rounded-xl border border-dashed border-white/15 py-3 text-xs font-semibold
-                         text-muted-foreground hover:text-indigo-300 hover:border-indigo-400/40 transition-all active:scale-95
-                         flex items-center justify-center gap-1.5">
-              <Plus size={13} />
-              {sleepSessions.length === 0 ? 'Add sleep' : 'Add another sleep or nap'}
-            </button>
-
-            {sleptMins > 0 && (
-              <p className={cn('mt-2.5 text-center text-[11px] font-medium',
-                inRange ? 'text-emerald-400' : 'text-orange-400'
-              )}>
-                {formatDuration(sleptMins)} total
-                {sleepSessions.length > 1 && ` across ${sleepSessions.length} periods`}
-                {inRange ? ' — healthy range ✓' : ' · aim for 7–9 hrs'}
-              </p>
-            )}
-          </div>
-        )
-      })()}
-
-      {/* Meals — breakfast, lunch and dinner are permanent; extras optional */}
-      <MealsCard meals={meals} onChange={setMeals} />
-
-      {/* ---------- Optional metrics ---------- */}
-
-      {/* Water */}
-      {!isHidden('water') && (
-        <div className="nafs-card p-5">
-          <div className="flex items-center gap-3 mb-4">
-            <div className="h-9 w-9 rounded-xl border border-blue-400/20 bg-blue-500/10 flex items-center justify-center">
-              <Droplet size={16} className={water >= 8 ? 'text-emerald-400' : 'text-blue-400'} />
-            </div>
-            <div className="flex-1 min-w-0">
-              <p className="text-[15px] font-semibold text-foreground leading-tight">Water</p>
-              <p className="text-[11px] text-muted-foreground mt-0.5">8 glasses ≈ 2 litres</p>
-            </div>
-            <p className="tabular-nums">
-              <span className={cn('text-2xl font-semibold', water >= 8 ? 'text-emerald-400' : 'text-foreground')}>{water}</span>
-              <span className="text-sm text-muted-foreground"> / 8</span>
-            </p>
-            <button onClick={() => hideDefault('water', 'Water')}
-              className="h-7 w-7 rounded-lg flex items-center justify-center text-muted-foreground/40 hover:text-red-400 hover:bg-red-500/10 transition-colors"
-              aria-label="Hide water">
-              <Trash2 size={11} />
-            </button>
-          </div>
-          <div className="flex items-center gap-3">
-            <button onClick={() => setWater(Math.max(0, water - 1))} disabled={water <= 0}
-              aria-label="Remove glass"
-              className="h-11 w-11 shrink-0 rounded-xl border border-white/10 bg-white/5 flex items-center justify-center
-                         text-foreground transition-all active:scale-90 disabled:opacity-30">
-              <Minus size={16} />
-            </button>
-            <div className="flex-1 flex gap-1.5">
-              {Array.from({ length: 8 }).map((_, i) => (
-                <div key={i} className={cn('h-2.5 flex-1 rounded-full transition-all duration-300',
-                  i < water
-                    ? (water >= 8 ? 'bg-emerald-400' : 'bg-gradient-to-r from-sky-400 to-blue-400')
-                    : 'bg-white/[0.08]'
-                )} />
-              ))}
-            </div>
-            <button onClick={() => setWater(Math.min(12, water + 1))}
-              aria-label="Add glass"
-              className="h-11 w-11 shrink-0 rounded-xl border border-blue-400/30 bg-blue-500/15 flex items-center justify-center
-                         text-blue-300 transition-all active:scale-90">
-              <Plus size={16} />
-            </button>
-          </div>
-          {water >= 8 && (
-            <p className="mt-2.5 text-center text-[11px] font-medium text-emerald-400">Goal reached — well hydrated ✓</p>
-          )}
-        </div>
-      )}
-
-      {/* Steps */}
-      {!isHidden('steps') && (() => {
-        const stepsNum = steps ? Number(steps) : 0
-        const stepsTarget = 8000
-        const stepsPct = Math.min(100, (stepsNum / stepsTarget) * 100)
-        const stepsHit = stepsNum >= stepsTarget
-        const addSteps = (n: number) => setSteps(String(Math.max(0, stepsNum + n)))
-        return (
-          <div className="nafs-card p-5">
-            <div className="flex items-center gap-3 mb-4">
-              <div className="h-9 w-9 rounded-xl border border-emerald-400/20 bg-emerald-500/10 flex items-center justify-center">
-                <Footprints size={16} className="text-emerald-400" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <p className="text-[15px] font-semibold text-foreground leading-tight">Steps</p>
-                <p className="text-[11px] text-muted-foreground mt-0.5">goal {stepsTarget.toLocaleString()}</p>
-              </div>
-              <p className="tabular-nums">
-                <span className={cn('text-2xl font-semibold', stepsHit ? 'text-emerald-400' : 'text-foreground')}>
-                  {stepsNum.toLocaleString()}
-                </span>
-              </p>
-              <button onClick={() => hideDefault('steps', 'Steps')}
-                className="h-7 w-7 rounded-lg flex items-center justify-center text-muted-foreground/40 hover:text-red-400 hover:bg-red-500/10 transition-colors"
-                aria-label="Hide steps">
-                <Trash2 size={11} />
-              </button>
-            </div>
-
-            <div className="relative h-2.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
-              <div className={cn('h-full rounded-full transition-all duration-500',
-                stepsHit ? 'bg-emerald-400' : 'bg-gradient-to-r from-emerald-600 to-emerald-400'
-              )} style={{ width: `${stepsPct}%` }} />
-            </div>
-            <div className="mt-1.5 flex justify-between text-[10px] tabular-nums text-muted-foreground/70">
-              <span>0</span><span>{stepsHit ? 'goal reached ✓' : `${Math.round(stepsPct)}%`}</span><span>{(stepsTarget / 1000)}k</span>
-            </div>
-
-            <div className="mt-3 flex items-center gap-2">
-              <input type="number" inputMode="numeric" value={steps} onChange={(e) => setSteps(e.target.value)}
-                placeholder="0" min="0"
-                className="log-input flex-1 py-2.5 text-center text-lg font-semibold" />
-              {[500, 1000, 2500].map((n) => (
-                <button key={n} onClick={() => addSteps(n)}
-                  className="shrink-0 rounded-xl border border-white/10 bg-white/5 px-3 py-2.5 text-xs font-semibold
-                             text-muted-foreground hover:text-emerald-300 hover:border-emerald-400/30 transition-all active:scale-95 tabular-nums">
-                  +{n >= 1000 ? `${n / 1000}k` : n}
+                <button type="button" onClick={addSleepSession}
+                  className={cn('btn btn-ghost btn-block border border-dashed border-white/15',
+                    sleepSessions.length > 0 && 'mt-2.5')}>
+                  <Plus size={16} aria-hidden />
+                  {sleepSessions.length === 0 ? 'Add sleep' : 'Add another sleep or nap'}
                 </button>
-              ))}
-            </div>
-          </div>
-        )
-      })()}
 
-      {/* Exercise */}
-      {!isHidden('exercise') && (() => {
-        const exMins = exerciseMins ? Number(exerciseMins) : 0
-        const exTarget = 30
-        const exPct = Math.min(100, (exMins / exTarget) * 100)
-        const exHit = exMins >= exTarget
-        return (
-          <div className="nafs-card p-5 space-y-3">
-            <div className="flex items-center gap-2">
-              <button onClick={() => setExercise(!exercise)}
-                className={cn('flex-1 flex items-center gap-3 rounded-xl border p-3 transition-all',
-                  exercise ? 'border-pink-500/40 bg-pink-500/10' : 'border-white/10 bg-white/5'
-                )}>
-                <Dumbbell size={20} className={exercise ? 'text-pink-400' : 'text-muted-foreground'} />
-                <span className="flex-1 text-left font-semibold text-foreground">
-                  {exercise ? '✅ Exercised today' : 'Mark exercise done'}
-                </span>
-              </button>
-              <button onClick={() => hideDefault('exercise', 'Exercise')}
-                className="h-7 w-7 rounded-lg flex items-center justify-center text-muted-foreground/40 hover:text-red-400 hover:bg-red-500/10 transition-colors"
-                aria-label="Hide exercise">
-                <Trash2 size={11} />
-              </button>
-            </div>
-            {exercise && (
-              <div>
-                <div className="flex items-baseline justify-between mb-1">
-                  <label className="section-header">Minutes</label>
-                  <span className={cn('text-xs font-bold tabular-nums',
-                    exHit ? 'text-emerald-400' : 'text-pink-400'
-                  )}>{exMins} / {exTarget} min {exHit && '✓'}</span>
-                </div>
-                <input type="number" value={exerciseMins} onChange={(e) => setExerciseMins(e.target.value)}
-                  placeholder="30" min="0" className="log-input" />
-                <div className="mt-2 h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
-                  <div className={cn('h-full rounded-full transition-all',
-                    exHit ? 'bg-emerald-400' : 'bg-pink-400'
-                  )} style={{ width: `${exPct}%` }} />
-                </div>
-              </div>
-            )}
-          </div>
-        )
-      })()}
+                {sleptMins > 0 && (
+                  <p className={cn('mt-3 text-center text-[13px] font-medium',
+                    inRange ? 'text-emerald-400' : 'text-orange-400'
+                  )}>
+                    {formatDuration(sleptMins)} total
+                    {sleepSessions.length > 1 && ` across ${sleepSessions.length} periods`}
+                    {inRange ? ' — healthy range' : ' · aim for 7–9 hrs'}
+                  </p>
+                )}
+              </section>
+            )
+          })()}
 
-      {/* ---------- Custom metrics ---------- */}
-      <div className="nafs-card p-4 space-y-2">
-        <div className="flex items-center justify-between mb-1">
-          <p className="section-header">My metrics</p>
-          <button onClick={() => setShowAddMetric(!showAddMetric)}
-            className="text-xs text-gold flex items-center gap-1 hover:text-gold-light">
-            <Plus size={12} /> Add metric
-          </button>
+          {/* Meals — breakfast, lunch and dinner are permanent; extras optional */}
+          <MealsCard meals={meals} onChange={setMeals} />
         </div>
-        {nothingTracked && !showAddMetric && (
-          <div className="py-6 text-center">
-            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl border border-gold/20 bg-gold/[0.07]">
-              <Plus size={18} className="text-gold" />
-            </div>
-            <p className="text-sm font-semibold text-foreground">Track what matters to you</p>
-            <p className="mx-auto mt-1 max-w-[240px] text-xs text-muted-foreground leading-relaxed">
-              Water, steps, exercise, weight — or anything custom like vitamins, coffee, mood.
-            </p>
-            <button onClick={() => setShowAddMetric(true)}
-              className="btn-gold mt-4 px-6 py-2.5 text-sm">
-              Add your first metric
-            </button>
-          </div>
-        )}
-        {!nothingTracked && extrasConfig.length === 0 && !showAddMetric && hiddenBuiltins.length > 0 && (
-          <p className="text-xs text-muted-foreground text-center py-2">
-            Add more — {hiddenBuiltins.map((b) => b.name.toLowerCase()).join(', ')} or anything custom.
-          </p>
-        )}
 
-        {/* Add form */}
-        {showAddMetric && (
-          <div className="space-y-3 p-3 rounded-xl border border-white/10 bg-white/5">
-            {hiddenBuiltins.length > 0 && (
-              <div>
-                <p className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1.5">Quick add</p>
-                <div className="flex flex-wrap gap-1.5">
-                  {hiddenBuiltins.map((b) => (
-                    <button key={b.id} onClick={() => unhideDefault(b.id)}
-                      className="flex items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1.5
-                                 text-xs font-medium text-foreground hover:border-gold/40 hover:bg-gold/10 transition-all active:scale-95">
-                      <b.icon size={12} className={b.tint} />
-                      {b.name}
+        {/* ---------- Optional metrics ---------- */}
+        <div className="page-stack min-w-0">
+          {/* Water */}
+          {!isHidden('water') && (
+            <section className="nafs-card p-4 sm:p-5" aria-label="Water">
+              <MetricHeader
+                icon={<Droplet size={18} />}
+                tileClass={cn('border-blue-400/20 bg-blue-500/10', water >= 8 ? 'text-emerald-400' : 'text-blue-400')}
+                title="Water"
+                sub="8 glasses ≈ 2 litres"
+                value={<>
+                  <span className={cn('text-2xl font-semibold', water >= 8 ? 'text-emerald-400' : 'text-foreground')}>{water}</span>
+                  <span className="text-sm text-muted-foreground"> / 8</span>
+                </>}
+                onHide={() => hideDefault('water', 'Water')}
+                hideLabel="Hide water"
+              />
+              <div className="flex items-center gap-3">
+                <button type="button" onClick={() => setWater(Math.max(0, water - 1))} disabled={water <= 0}
+                  aria-label="Remove glass" className="icon-btn icon-btn-solid">
+                  <Minus size={18} aria-hidden />
+                </button>
+                <div className="flex min-w-0 flex-1 gap-1.5" role="img" aria-label={`${water} of 8 glasses`}>
+                  {Array.from({ length: 8 }).map((_, i) => (
+                    <div key={i} className={cn('h-2.5 flex-1 rounded-full transition-colors duration-200',
+                      i < water
+                        ? (water >= 8 ? 'bg-emerald-400' : 'bg-gradient-to-r from-sky-400 to-blue-400')
+                        : 'bg-white/[0.08]'
+                    )} />
+                  ))}
+                </div>
+                <button type="button" onClick={() => setWater(Math.min(12, water + 1))}
+                  aria-label="Add glass"
+                  className="icon-btn icon-btn-solid border-blue-400/30 bg-blue-500/15 text-blue-300">
+                  <Plus size={18} aria-hidden />
+                </button>
+              </div>
+              {water >= 8 && (
+                <p className="mt-3 text-center text-[13px] font-medium text-emerald-400">Goal reached — well hydrated</p>
+              )}
+            </section>
+          )}
+
+          {/* Steps */}
+          {!isHidden('steps') && (() => {
+            const stepsNum = steps ? Number(steps) : 0
+            const stepsTarget = 8000
+            const stepsPct = Math.min(100, (stepsNum / stepsTarget) * 100)
+            const stepsHit = stepsNum >= stepsTarget
+            const addSteps = (n: number) => setSteps(String(Math.max(0, stepsNum + n)))
+            return (
+              <section className="nafs-card p-4 sm:p-5" aria-label="Steps">
+                <MetricHeader
+                  icon={<Footprints size={18} />}
+                  tileClass="border-emerald-400/20 bg-emerald-500/10 text-emerald-400"
+                  title="Steps"
+                  sub={`goal ${stepsTarget.toLocaleString()}`}
+                  value={
+                    <span className={cn('text-2xl font-semibold', stepsHit ? 'text-emerald-400' : 'text-foreground')}>
+                      {stepsNum.toLocaleString()}
+                    </span>
+                  }
+                  onHide={() => hideDefault('steps', 'Steps')}
+                  hideLabel="Hide steps"
+                />
+
+                <div className="h-2.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                  <div className={cn('h-full rounded-full transition-[width] duration-300 ease-out',
+                    stepsHit ? 'bg-emerald-400' : 'bg-gradient-to-r from-emerald-600 to-emerald-400'
+                  )} style={{ width: `${stepsPct}%` }} />
+                </div>
+                <div className="mt-1.5 flex justify-between text-xs tabular-nums text-muted-foreground">
+                  <span>0</span><span>{stepsHit ? 'goal reached' : `${Math.round(stepsPct)}%`}</span><span>{(stepsTarget / 1000)}k</span>
+                </div>
+
+                <input type="number" inputMode="numeric" value={steps} onChange={(e) => setSteps(e.target.value)}
+                  placeholder="0" min="0" aria-label="Steps today"
+                  className="log-input mt-3 text-center text-lg font-semibold tabular-nums" />
+                <div className="mt-2 grid grid-cols-3 gap-2">
+                  {[500, 1000, 2500].map((n) => (
+                    <button key={n} type="button" onClick={() => addSteps(n)}
+                      aria-label={`Add ${n} steps`}
+                      className="btn btn-secondary tabular-nums">
+                      +{n >= 1000 ? `${n / 1000}k` : n}
                     </button>
                   ))}
                 </div>
-                <p className="text-[10px] uppercase tracking-wider text-muted-foreground mt-3 mb-1.5">Or create custom</p>
+              </section>
+            )
+          })()}
+
+          {/* Exercise */}
+          {!isHidden('exercise') && (() => {
+            const exMins = exerciseMins ? Number(exerciseMins) : 0
+            const exTarget = 30
+            const exPct = Math.min(100, (exMins / exTarget) * 100)
+            const exHit = exMins >= exTarget
+            return (
+              <section className="nafs-card space-y-3 p-4 sm:p-5" aria-label="Exercise">
+                <div className="flex items-center gap-1">
+                  <button type="button" onClick={() => setExercise(!exercise)} aria-pressed={exercise}
+                    className={cn('pressable flex min-h-[56px] min-w-0 flex-1 items-center gap-3 rounded-xl border p-3 text-left transition-colors',
+                      exercise ? 'border-pink-500/40 bg-pink-500/10' : 'border-white/10 bg-white/5'
+                    )}>
+                    <Dumbbell size={20} aria-hidden className={cn('flex-shrink-0', exercise ? 'text-pink-400' : 'text-muted-foreground')} />
+                    <span className="min-w-0 flex-1 truncate text-[15px] font-semibold text-foreground">
+                      {exercise ? 'Exercised today' : 'Mark exercise done'}
+                    </span>
+                    <span className={cn('flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full border-2 transition-colors',
+                      exercise ? 'border-pink-400 bg-pink-400 text-[#0b1a2b]' : 'border-white/25'
+                    )} aria-hidden>
+                      {exercise && <Check size={14} strokeWidth={3} />}
+                    </span>
+                  </button>
+                  <button type="button" onClick={() => hideDefault('exercise', 'Exercise')}
+                    className="icon-btn -mr-2 active:text-red-300" aria-label="Hide exercise">
+                    <Trash2 size={16} aria-hidden />
+                  </button>
+                </div>
+                {exercise && (
+                  <div className="anim-fade">
+                    <div className="mb-1.5 flex items-baseline justify-between gap-3">
+                      <label htmlFor="exercise-mins" className="field-label mb-0">Minutes</label>
+                      <span className={cn('text-[13px] font-bold tabular-nums',
+                        exHit ? 'text-emerald-400' : 'text-pink-400'
+                      )}>{exMins} / {exTarget} min</span>
+                    </div>
+                    <input id="exercise-mins" type="number" inputMode="numeric" value={exerciseMins}
+                      onChange={(e) => setExerciseMins(e.target.value)}
+                      placeholder="30" min="0" className="log-input tabular-nums" />
+                    <div className="progress-track mt-2.5">
+                      <div className={cn('h-full rounded-full transition-[width] duration-300 ease-out',
+                        exHit ? 'bg-emerald-400' : 'bg-pink-400'
+                      )} style={{ width: `${exPct}%` }} />
+                    </div>
+                  </div>
+                )}
+              </section>
+            )
+          })()}
+
+          {/* ---------- Custom metrics ---------- */}
+          <section className="nafs-card p-4" aria-labelledby="my-metrics">
+            <div className="mb-2 flex min-h-[36px] items-center justify-between gap-3">
+              <h2 id="my-metrics" className="section-header">My metrics</h2>
+              <button type="button" onClick={() => setShowAddMetric(true)}
+                className="btn btn-ghost btn-sm -mr-2 text-gold">
+                <Plus size={15} aria-hidden /> Add metric
+              </button>
+            </div>
+            {nothingTracked && (
+              <EmptyState bare className="py-6"
+                icon={<Plus size={22} />}
+                title="Track what matters to you"
+                description="Water, steps, exercise, weight — or anything custom like vitamins, coffee, mood."
+                action={
+                  <button type="button" onClick={() => setShowAddMetric(true)} className="btn btn-gold">
+                    Add your first metric
+                  </button>
+                }
+              />
+            )}
+            {!nothingTracked && extrasConfig.length === 0 && hiddenBuiltins.length > 0 && (
+              <p className="py-2 text-center text-[13px] text-muted-foreground">
+                Add more — {hiddenBuiltins.map((b) => b.name.toLowerCase()).join(', ')} or anything custom.
+              </p>
+            )}
+            {!nothingTracked && extrasConfig.length === 0 && hiddenBuiltins.length === 0 && (
+              <p className="py-2 text-center text-[13px] text-muted-foreground">
+                Anything custom — vitamins, coffee, mood.
+              </p>
+            )}
+
+            {extrasConfig.length > 0 && (
+              <div className="space-y-2">
+                {extrasConfig.map((m) => (
+                  <ExtraMetricRow key={m.id} metric={m}
+                    value={extrasValues[m.id]}
+                    onChange={(v) => updateExtra(m.id, v)}
+                    onRemove={() => removeCustomMetric(m.id)} />
+                ))}
               </div>
             )}
-            <div className="flex gap-2">
-              <input value={newMetricEmoji} onChange={(e) => setNewMetricEmoji(e.target.value)}
-                maxLength={2} className="log-input w-12 text-center text-lg" />
-              <input value={newMetricName} onChange={(e) => setNewMetricName(e.target.value)}
-                placeholder="Metric name (e.g. Vitamins)" className="log-input flex-1 text-sm" />
+          </section>
+
+          {/* Weight (daily check-in) */}
+          {!isHidden('weight') && (
+            <section className="nafs-card p-4 sm:p-5" aria-label="Weight">
+              <div className="mb-3 flex items-center gap-3">
+                <span className="icon-tile icon-tile-gold" aria-hidden><Scale size={18} /></span>
+                <label htmlFor="weight-today" className="section-title min-w-0 flex-1 truncate">
+                  Today&apos;s weight (optional)
+                </label>
+                <button type="button" onClick={() => hideDefault('weight', 'Weight')}
+                  className="icon-btn -mr-2 active:text-red-300" aria-label="Hide weight">
+                  <Trash2 size={16} aria-hidden />
+                </button>
+              </div>
+              <div className="flex items-center gap-2.5">
+                <input id="weight-today" type="number" inputMode="decimal" value={weight}
+                  onChange={(e) => setWeight(e.target.value)}
+                  placeholder={String(profileWeight ?? '75')} step="0.1" min="0"
+                  className="log-input min-w-0 flex-1 text-center text-xl font-bold tabular-nums" />
+                <span className="flex-shrink-0 text-muted-foreground">kg</span>
+              </div>
+              <p className="field-hint">Logging weight updates your BMI banner.</p>
+            </section>
+          )}
+
+          {/* Notes */}
+          <div>
+            <label htmlFor="health-notes" className="section-header mb-2 block px-1">Notes</label>
+            <textarea id="health-notes" value={notes} onChange={(e) => setNotes(e.target.value)}
+              placeholder="How are you feeling today?" rows={3}
+              className="log-input resize-none" />
+          </div>
+        </div>
+      </div>
+
+      {/* Stays within reach above the dock while the form scrolls */}
+      <div className="sticky bottom-dock z-20 rounded-2xl shadow-[0_10px_28px_rgba(0,0,0,0.5)] md:w-72 md:self-end">
+        <button type="button" onClick={save} disabled={saving} aria-busy={saving}
+          className="btn btn-gold btn-lg btn-block">
+          {saving ? 'Saving…' : 'Save health log'}
+        </button>
+      </div>
+
+      {/* Add metric */}
+      <Sheet open={showAddMetric} onClose={closeAddMetric} title="Add metric"
+        footer={<>
+          <button type="button" onClick={closeAddMetric} className="btn btn-secondary flex-1">Cancel</button>
+          <button type="button" onClick={addCustomMetric} disabled={!newMetricName.trim()}
+            className="btn btn-gold flex-1">
+            Add
+          </button>
+        </>}>
+        <div className="space-y-5">
+          {hiddenBuiltins.length > 0 && (
+            <div>
+              <p className="field-label">Quick add</p>
+              <div className="flex flex-wrap gap-2">
+                {hiddenBuiltins.map((b) => (
+                  <button key={b.id} type="button" onClick={() => unhideDefault(b.id)}
+                    className="chip min-h-[44px] text-foreground">
+                    <b.icon size={15} className={b.tint} aria-hidden />
+                    {b.name}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+          <div className="space-y-4">
+            <div>
+              <p className="field-label">{hiddenBuiltins.length > 0 ? 'Or create custom' : 'Create custom'}</p>
+              <div className="flex gap-2">
+                <input value={newMetricEmoji} onChange={(e) => setNewMetricEmoji(e.target.value)}
+                  maxLength={2} aria-label="Emoji"
+                  className="log-input w-14 flex-shrink-0 px-0 text-center text-lg" />
+                <input value={newMetricName} onChange={(e) => setNewMetricName(e.target.value)}
+                  placeholder="Metric name (e.g. Vitamins)" aria-label="Metric name"
+                  enterKeyHint="done" className="log-input min-w-0 flex-1" />
+              </div>
             </div>
             <div>
-              <label className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1 block">Type</label>
-              <div className="grid grid-cols-3 gap-1.5">
+              <p className="field-label" id="metric-type">Type</p>
+              <div className="segmented" role="tablist" aria-labelledby="metric-type">
                 {(['boolean', 'counter', 'number'] as CustomMetricType[]).map((t) => (
-                  <button key={t} onClick={() => setNewMetricType(t)}
-                    className={cn('rounded-lg border py-2 text-xs font-semibold',
-                      newMetricType === t ? 'border-primary bg-primary/20 text-primary' : 'border-white/10 bg-white/5 text-muted-foreground'
-                    )}>
+                  <button key={t} type="button" role="tab" aria-selected={newMetricType === t}
+                    onClick={() => setNewMetricType(t)}
+                    className="segmented-item min-h-[44px]">
                     {t === 'boolean' ? 'Yes/No' : t === 'counter' ? 'Counter' : 'Number'}
                   </button>
                 ))}
               </div>
             </div>
             {newMetricType !== 'boolean' && (
-              <div className="grid grid-cols-2 gap-2">
-                <div>
-                  <label className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1 block">Target (optional)</label>
-                  <input type="number" value={newMetricTarget} onChange={(e) => setNewMetricTarget(e.target.value)}
-                    placeholder="3" className="log-input text-sm" />
+              <div className="grid grid-cols-2 gap-3">
+                <div className="min-w-0">
+                  <label htmlFor="metric-target" className="field-label">Target (optional)</label>
+                  <input id="metric-target" type="number" inputMode="decimal" value={newMetricTarget}
+                    onChange={(e) => setNewMetricTarget(e.target.value)}
+                    placeholder="3" className="log-input tabular-nums" />
                 </div>
-                <div>
-                  <label className="text-[10px] uppercase tracking-wider text-muted-foreground mb-1 block">Unit (optional)</label>
-                  <input value={newMetricUnit} onChange={(e) => setNewMetricUnit(e.target.value)}
-                    placeholder="cups, mg…" className="log-input text-sm" />
+                <div className="min-w-0">
+                  <label htmlFor="metric-unit" className="field-label">Unit (optional)</label>
+                  <input id="metric-unit" value={newMetricUnit} onChange={(e) => setNewMetricUnit(e.target.value)}
+                    placeholder="cups, mg…" autoCapitalize="none" className="log-input" />
                 </div>
               </div>
             )}
-            <div className="flex gap-2 pt-1">
-              <button onClick={() => setShowAddMetric(false)}
-                className="flex-1 rounded-lg border border-white/10 py-2 text-xs text-muted-foreground">Cancel</button>
-              <button onClick={addCustomMetric} disabled={!newMetricName.trim()}
-                className="flex-1 rounded-lg bg-primary py-2 text-xs font-semibold text-white disabled:opacity-40">
-                Add
-              </button>
-            </div>
           </div>
-        )}
-
-        {extrasConfig.map((m) => (
-          <ExtraMetricRow key={m.id} metric={m}
-            value={extrasValues[m.id]}
-            onChange={(v) => updateExtra(m.id, v)}
-            onRemove={() => removeCustomMetric(m.id)} />
-        ))}
-      </div>
-
-      {/* Weight (daily check-in) */}
-      {!isHidden('weight') && (
-        <div className="nafs-card p-4">
-          <div className="flex items-center gap-2 mb-2">
-            <Scale size={16} className="text-gold" />
-            <p className="text-sm font-semibold text-foreground">Today&apos;s weight (optional)</p>
-            <button onClick={() => hideDefault('weight', 'Weight')}
-              className="ml-auto h-7 w-7 rounded-lg flex items-center justify-center text-muted-foreground/40 hover:text-red-400 hover:bg-red-500/10 transition-colors"
-              aria-label="Hide weight">
-              <Trash2 size={11} />
-            </button>
-          </div>
-          <div className="flex items-center gap-2">
-            <input type="number" value={weight} onChange={(e) => setWeight(e.target.value)}
-              placeholder={String(profileWeight ?? '75')} step="0.1" min="0"
-              className="log-input flex-1 text-center text-xl font-bold" />
-            <span className="text-muted-foreground">kg</span>
-          </div>
-          <p className="text-[10px] text-muted-foreground/70 mt-1">Logging weight updates your BMI banner.</p>
         </div>
-      )}
-
-      {/* Notes */}
-      <div>
-        <label className="section-header mb-2 block">Notes</label>
-        <textarea value={notes} onChange={(e) => setNotes(e.target.value)}
-          placeholder="How are you feeling today?" rows={3}
-          className="log-input resize-none" />
-      </div>
-
-      <button onClick={save} disabled={saving}
-        className="w-full rounded-2xl bg-gradient-to-r from-primary to-teal-light py-4
-                   font-bold text-white shadow-lg transition-all hover:opacity-90
-                   disabled:opacity-50 active:scale-95">
-        {saving ? 'Saving…' : 'Save health log'}
-      </button>
+      </Sheet>
     </div>
   )
 }
 
+// BMI tone → classes (kept literal so Tailwind sees them)
+type Tone = 'red' | 'gold' | 'emerald' | 'orange'
+const TONE_BOX: Record<Tone, string> = {
+  emerald: 'border-emerald-500/30 bg-emerald-500/10',
+  gold: 'border-gold/30 bg-gold/10',
+  orange: 'border-orange-500/30 bg-orange-500/10',
+  red: 'border-red-500/30 bg-red-500/10',
+}
+const TONE_TILE: Record<Tone, string> = {
+  emerald: 'border-emerald-500/30 bg-emerald-500/15',
+  gold: 'border-gold/30 bg-gold/15',
+  orange: 'border-orange-500/30 bg-orange-500/15',
+  red: 'border-red-500/30 bg-red-500/15',
+}
+const TONE_TEXT: Record<Tone, string> = {
+  emerald: 'text-emerald-400',
+  gold: 'text-gold',
+  orange: 'text-orange-400',
+  red: 'text-red-400',
+}
+
 // ============================================================
-// Custom metric row
+// Shared metric card header: icon tile, title + hint, value, optional hide
 // ============================================================
+function MetricHeader({ icon, tileClass, title, sub, value, onHide, hideLabel }: {
+  icon: ReactNode
+  tileClass: string
+  title: string
+  sub: string
+  value: ReactNode
+  onHide?: () => void
+  hideLabel?: string
+}) {
+  return (
+    <div className="mb-4 flex items-center gap-3">
+      <span className={cn('icon-tile', tileClass)} aria-hidden>{icon}</span>
+      <div className="min-w-0 flex-1">
+        <h2 className="section-title">{title}</h2>
+        <p className="mt-0.5 truncate text-xs text-muted-foreground">{sub}</p>
+      </div>
+      <p className="flex-shrink-0 whitespace-nowrap tabular-nums">{value}</p>
+      {onHide && (
+        <button type="button" onClick={onHide} aria-label={hideLabel}
+          className="icon-btn -ml-1 -mr-2 active:text-red-300">
+          <Trash2 size={16} aria-hidden />
+        </button>
+      )}
+    </div>
+  )
+}
+
 // ============================================================
 // AI health recommendation card
 // ============================================================
@@ -1038,11 +1110,9 @@ function AiHealthCard({
 }) {
   if (rec && dismissed) {
     return (
-      <button onClick={onShow}
-        className="flex w-full items-center justify-center gap-2 rounded-2xl border border-fuchsia-400/20
-                   bg-fuchsia-500/8 py-2.5 text-xs font-semibold text-fuchsia-300
-                   hover:bg-fuchsia-500/12 transition-all">
-        <Sparkles size={12} />
+      <button type="button" onClick={onShow}
+        className="btn btn-secondary btn-block text-gold">
+        <Sparkles size={16} aria-hidden />
         Show AI health plan
       </button>
     )
@@ -1050,11 +1120,9 @@ function AiHealthCard({
 
   if (!rec && !loading) {
     return (
-      <button onClick={onGenerate}
-        className="flex w-full items-center justify-center gap-2 rounded-2xl border border-fuchsia-400/30
-                   bg-gradient-to-br from-fuchsia-500/15 to-purple-700/10 py-3 text-sm font-semibold text-fuchsia-300
-                   hover:from-fuchsia-500/20 hover:to-purple-700/15 transition-all">
-        <Sparkles size={14} />
+      <button type="button" onClick={onGenerate}
+        className="nafs-card-gold nafs-card-interactive flex min-h-[52px] w-full items-center justify-center gap-2 px-4 py-3 text-[15px] font-semibold text-gold">
+        <Sparkles size={17} aria-hidden />
         Get AI health recommendations
       </button>
     )
@@ -1062,9 +1130,14 @@ function AiHealthCard({
 
   if (loading && !rec) {
     return (
-      <div className="rounded-2xl border border-fuchsia-400/30 bg-fuchsia-500/8 p-5 flex items-center gap-3">
-        <RefreshCw size={16} className="animate-spin text-fuchsia-400" />
-        <p className="text-sm text-fuchsia-300">Analyzing your health profile…</p>
+      <div className="nafs-card-gold space-y-3 p-5" role="status" aria-live="polite">
+        <p className="flex items-center gap-2.5 text-[15px] font-medium text-gold">
+          <Sparkles size={17} className="animate-pulse" aria-hidden />
+          Analyzing your health profile…
+        </p>
+        <div className="skeleton h-3 w-full" />
+        <div className="skeleton h-3 w-4/5 opacity-70" />
+        <div className="skeleton h-3 w-2/3 opacity-70" />
       </div>
     )
   }
@@ -1073,116 +1146,121 @@ function AiHealthCard({
   const dateStr = dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
 
   return (
-    <div className="relative overflow-hidden rounded-2xl border border-fuchsia-400/30
-                    bg-gradient-to-br from-fuchsia-500/12 via-purple-700/8 to-transparent p-5 space-y-4">
-      <div className="pointer-events-none absolute -right-6 -top-6 h-24 w-24 rounded-full bg-fuchsia-500/15 blur-2xl" />
-
+    <section className="nafs-card-gold space-y-4 p-4 sm:p-5" aria-label="AI health plan">
       {/* Header */}
-      <div className="relative flex items-start gap-3">
-        <div className="h-10 w-10 rounded-xl bg-fuchsia-500/20 border border-fuchsia-400/30 flex items-center justify-center text-lg">
-          🧠
+      <div className="flex items-start gap-3">
+        <span className="icon-tile icon-tile-gold" aria-hidden><Sparkles size={18} /></span>
+        <div className="min-w-0 flex-1">
+          <p className="section-header truncate">AI health plan · {dateStr}</p>
+          <h2 className="mt-1 text-[15px] font-bold leading-snug text-foreground">Your personalized starting point</h2>
         </div>
-        <div className="flex-1">
-          <p className="text-[10px] uppercase tracking-wider text-muted-foreground">AI health plan · {dateStr}</p>
-          <p className="text-sm font-bold text-foreground leading-snug mt-0.5">Your personalized starting point</p>
-        </div>
-        <div className="flex items-center gap-1 flex-shrink-0">
-          <button onClick={onGenerate} disabled={loading}
-            className="h-10 w-10 rounded-lg border border-white/10 bg-white/5 flex items-center justify-center text-muted-foreground hover:bg-white/10 transition-colors disabled:opacity-50"
-            aria-label="Re-generate">
-            <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
+        <div className="-mr-1.5 -mt-0.5 flex flex-shrink-0 items-center">
+          <button type="button" onClick={onGenerate} disabled={loading} aria-busy={loading}
+            className="icon-btn" aria-label="Re-generate">
+            <RefreshCw size={18} className={loading ? 'animate-spin' : ''} aria-hidden />
           </button>
-          <button onClick={onDismiss}
-            className="h-10 w-10 rounded-lg border border-white/10 bg-white/5 flex items-center justify-center text-muted-foreground hover:text-red-400 hover:bg-red-500/10 transition-colors"
-            aria-label="Close">
-            <X size={16} />
+          <button type="button" onClick={onDismiss} className="icon-btn" aria-label="Close">
+            <X size={18} aria-hidden />
           </button>
         </div>
       </div>
 
       {/* Summary */}
-      <p className="relative text-sm text-foreground leading-relaxed">{rec.summary}</p>
+      <p className="text-sm leading-relaxed text-foreground">{rec.summary}</p>
 
-      {/* Priorities */}
-      {rec.priorities?.length > 0 && (
-        <div className="relative">
-          <p className="text-[10px] uppercase tracking-wider text-fuchsia-300 mb-1.5">Focus areas</p>
-          <ul className="space-y-1">
-            {rec.priorities.map((p: string, i: number) => (
-              <li key={i} className="text-xs text-foreground flex gap-2">
-                <span className="text-fuchsia-400">•</span>
-                <span className="leading-snug">{p}</span>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-
-      {/* Suggested goals */}
-      {rec.suggested_goals?.length > 0 && (
-        <div className="relative">
-          <p className="text-[10px] uppercase tracking-wider text-gold mb-2">Suggested goals</p>
-          <div className="space-y-2">
-            {rec.suggested_goals.map((g: any, i: number) => {
-              const key = `g-${i}-${g.title}`
-              const added = addedKeys.has(key)
-              return (
-                <div key={key} className="rounded-xl border border-white/10 bg-white/5 p-3 flex items-center gap-2">
-                  <span className="text-lg">🎯</span>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-semibold text-foreground truncate">{g.title}</p>
-                    <p className="text-[10px] text-muted-foreground capitalize">{g.type} · {g.category}</p>
-                  </div>
-                  <button onClick={() => onAddGoal(g, key)} disabled={added || addingKey === key}
-                    className={cn('rounded-lg px-3 py-1.5 text-xs font-semibold transition-all flex-shrink-0',
-                      added ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                        : 'bg-primary text-white hover:bg-teal-light disabled:opacity-50'
-                    )}>
-                    {added ? '✓ Added' : addingKey === key ? '…' : '+ Add'}
-                  </button>
-                </div>
-              )
-            })}
+      <div className="grid gap-4 md:grid-cols-2 md:gap-5 lg:grid-cols-3">
+        {/* Priorities */}
+        {rec.priorities?.length > 0 && (
+          <div className="min-w-0">
+            <p className="section-header mb-2 text-gold">Focus areas</p>
+            <ul className="space-y-1.5">
+              {rec.priorities.map((p: string, i: number) => (
+                <li key={i} className="flex gap-2 text-[13px] text-foreground">
+                  <span className="mt-[7px] h-1 w-1 flex-shrink-0 rounded-full bg-gold" aria-hidden />
+                  <span className="leading-snug">{p}</span>
+                </li>
+              ))}
+            </ul>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* Suggested habits */}
-      {rec.suggested_habits?.length > 0 && (
-        <div className="relative">
-          <p className="text-[10px] uppercase tracking-wider text-cyan-300 mb-2">Suggested habits</p>
-          <div className="space-y-2">
-            {rec.suggested_habits.map((h: any, i: number) => {
-              const key = `h-${i}-${h.name}`
-              const added = addedKeys.has(key)
-              return (
-                <div key={key} className="rounded-xl border border-white/10 bg-white/5 p-3 flex items-center gap-2">
-                  <span className="text-lg">{h.emoji || '⭐'}</span>
-                  <div className="flex-1 min-w-0">
-                    <p className="text-sm font-semibold text-foreground truncate">{h.name}</p>
-                    <p className="text-[10px] text-muted-foreground">
-                      {h.type === 'simple' ? 'Yes/No · daily'
-                        : h.type === 'counter' ? `${h.target_value ?? '?'} ${h.unit ?? ''} · daily`
-                        : `${h.time_target_mins ?? '?'} min · daily`}
-                    </p>
-                  </div>
-                  <button onClick={() => onAddHabit(h, key)} disabled={added || addingKey === key}
-                    className={cn('rounded-lg px-3 py-1.5 text-xs font-semibold transition-all flex-shrink-0',
-                      added ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
-                        : 'bg-primary text-white hover:bg-teal-light disabled:opacity-50'
-                    )}>
-                    {added ? '✓ Added' : addingKey === key ? '…' : '+ Add'}
-                  </button>
-                </div>
-              )
-            })}
+        {/* Suggested goals */}
+        {rec.suggested_goals?.length > 0 && (
+          <div className="min-w-0">
+            <p className="section-header mb-2 text-gold">Suggested goals</p>
+            <div className="space-y-2">
+              {rec.suggested_goals.map((g: any, i: number) => {
+                const key = `g-${i}-${g.title}`
+                return (
+                  <SuggestionRow key={key}
+                    emoji="🎯"
+                    title={g.title}
+                    sub={<span className="capitalize">{g.type} · {g.category}</span>}
+                    added={addedKeys.has(key)}
+                    busy={addingKey === key}
+                    onAdd={() => onAddGoal(g, key)} />
+                )
+              })}
+            </div>
           </div>
-        </div>
-      )}
+        )}
+
+        {/* Suggested habits */}
+        {rec.suggested_habits?.length > 0 && (
+          <div className="min-w-0">
+            <p className="section-header mb-2 text-gold">Suggested habits</p>
+            <div className="space-y-2">
+              {rec.suggested_habits.map((h: any, i: number) => {
+                const key = `h-${i}-${h.name}`
+                return (
+                  <SuggestionRow key={key}
+                    emoji={h.emoji || '⭐'}
+                    title={h.name}
+                    sub={h.type === 'simple' ? 'Yes/No · daily'
+                      : h.type === 'counter' ? `${h.target_value ?? '?'} ${h.unit ?? ''} · daily`
+                      : `${h.time_target_mins ?? '?'} min · daily`}
+                    added={addedKeys.has(key)}
+                    busy={addingKey === key}
+                    onAdd={() => onAddHabit(h, key)} />
+                )
+              })}
+            </div>
+          </div>
+        )}
+      </div>
+    </section>
+  )
+}
+
+function SuggestionRow({ emoji, title, sub, added, busy, onAdd }: {
+  emoji: string
+  title: string
+  sub: ReactNode
+  added: boolean
+  busy: boolean
+  onAdd: () => void
+}) {
+  return (
+    <div className="surface-inset flex items-center gap-2.5 p-2.5 pl-3">
+      <span className="flex-shrink-0 text-lg" aria-hidden>{emoji}</span>
+      <div className="min-w-0 flex-1">
+        <p className="truncate text-sm font-semibold text-foreground">{title}</p>
+        <p className="truncate text-xs text-muted-foreground">{sub}</p>
+      </div>
+      <button type="button" onClick={onAdd} disabled={added || busy} aria-busy={busy}
+        aria-label={added ? `${title} added` : `Add ${title}`}
+        className={cn('btn flex-shrink-0 px-3 text-[13px]',
+          added ? 'border border-emerald-500/30 bg-emerald-500/15 text-emerald-300 disabled:opacity-100' : 'btn-teal'
+        )}>
+        {added ? <><Check size={14} aria-hidden /> Added</> : busy ? '…' : <><Plus size={14} aria-hidden /> Add</>}
+      </button>
     </div>
   )
 }
 
+// ============================================================
+// Custom metric row
+// ============================================================
 function ExtraMetricRow({ metric, value, onChange, onRemove }: {
   metric: CustomMetric
   value: number | boolean | null | undefined
@@ -1194,29 +1272,29 @@ function ExtraMetricRow({ metric, value, onChange, onRemove }: {
   if (metric.type === 'boolean') {
     const v = value === true
     return (
-      <div className="flex items-center gap-1">
-        <button onClick={() => onChange(!v)}
-          className={cn('flex-1 flex items-center gap-3 rounded-xl border p-3 transition-all active:scale-95',
-            v ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-white/10 bg-white/5'
-          )}>
-          <span className="text-lg">{metric.emoji}</span>
-          <div className="flex-1 text-left">
-            <p className={cn('font-semibold text-sm', v ? 'text-emerald-300' : 'text-foreground')}>
+      <div className={cn('flex items-center rounded-2xl border pr-1.5 transition-colors',
+        v ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-white/10 bg-white/[0.04]'
+      )}>
+        <button type="button" onClick={() => onChange(!v)} aria-pressed={v}
+          className="pressable-dim flex min-h-[60px] min-w-0 flex-1 items-center gap-3 rounded-2xl p-3 text-left">
+          <span className="w-7 flex-shrink-0 text-center text-xl" aria-hidden>{metric.emoji}</span>
+          <span className="min-w-0 flex-1">
+            <span className={cn('block truncate text-[15px] font-semibold', v ? 'text-emerald-300' : 'text-foreground')}>
               {metric.name}
-            </p>
-            <p className="text-[10px] text-muted-foreground mt-0.5">
-              {v ? '✓ Done' : 'Tap when done'}
-            </p>
-          </div>
-          <div className={cn('h-6 w-6 rounded-full border-2 flex items-center justify-center',
-            v ? 'border-emerald-400 bg-emerald-400' : 'border-white/20'
-          )}>
-            {v && <span className="text-white text-xs">✓</span>}
-          </div>
+            </span>
+            <span className="block text-xs text-muted-foreground">
+              {v ? 'Done' : 'Tap when done'}
+            </span>
+          </span>
+          <span className={cn('flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full border-2 transition-colors',
+            v ? 'border-emerald-400 bg-emerald-400 text-[#0b1a2b]' : 'border-white/25'
+          )} aria-hidden>
+            {v && <Check size={14} strokeWidth={3} />}
+          </span>
         </button>
-        <button onClick={onRemove}
-          className="h-9 w-9 rounded-lg text-muted-foreground/40 hover:text-red-400 hover:bg-red-500/10 flex items-center justify-center">
-          <Trash2 size={12} />
+        <button type="button" onClick={onRemove} aria-label={`Remove ${metric.name}`}
+          className="icon-btn active:text-red-300">
+          <Trash2 size={16} aria-hidden />
         </button>
       </div>
     )
@@ -1225,42 +1303,53 @@ function ExtraMetricRow({ metric, value, onChange, onRemove }: {
   // counter / number
   const n = typeof value === 'number' ? value : 0
   const showStepper = metric.type === 'counter'
+  const hasBar = !!metric.target && metric.target > 0
+  const bar = hasBar && (
+    <div className="progress-track mt-2">
+      <div className={cn('h-full rounded-full transition-[width] duration-300 ease-out', done ? 'bg-emerald-400' : 'bg-gold')}
+        style={{ width: `${Math.min(100, (n / (metric.target as number)) * 100)}%` }} />
+    </div>
+  )
   return (
-    <div className={cn('rounded-xl border p-3 transition-all',
-      done ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-white/10 bg-white/5'
+    <div className={cn('rounded-2xl border p-3 transition-colors',
+      done ? 'border-emerald-500/30 bg-emerald-500/10' : 'border-white/10 bg-white/[0.04]'
     )}>
       <div className="flex items-center gap-3">
-        <span className="text-lg">{metric.emoji}</span>
-        <div className="flex-1 min-w-0">
-          <p className="font-semibold text-sm text-foreground truncate">{metric.name}</p>
-          <p className="text-[10px] text-muted-foreground">
-            {n} {metric.target ? ` / ${metric.target}` : ''} {metric.unit ?? ''} {done && '✓'}
+        <span className="w-7 flex-shrink-0 text-center text-xl" aria-hidden>{metric.emoji}</span>
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[15px] font-semibold text-foreground">{metric.name}</p>
+          <p className="truncate text-xs tabular-nums text-muted-foreground">
+            {n}{metric.target ? ` / ${metric.target}` : ''} {metric.unit ?? ''}{done && ' · done'}
           </p>
         </div>
-        {showStepper && (
-          <>
-            <button onClick={() => onChange(Math.max(0, n - 1))}
-              className="h-8 w-8 rounded-lg border border-white/10 bg-white/5 text-foreground font-bold">−</button>
-            <span className="font-bold tabular-nums text-gold w-8 text-center">{n}</span>
-            <button onClick={() => onChange(n + 1)}
-              className="h-8 w-8 rounded-lg border border-white/10 bg-white/5 text-foreground font-bold">+</button>
-          </>
-        )}
         {!showStepper && (
-          <input type="number" value={n || ''} onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}
-            className="log-input w-20 text-center text-sm font-bold" />
+          <input type="number" inputMode="decimal" value={n || ''}
+            onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}
+            aria-label={metric.name}
+            className="log-input w-24 flex-shrink-0 px-2 text-center font-bold tabular-nums" />
         )}
-        <button onClick={onRemove}
-          className="h-8 w-8 rounded-lg text-muted-foreground/40 hover:text-red-400 hover:bg-red-500/10 flex items-center justify-center">
-          <Trash2 size={12} />
+        <button type="button" onClick={onRemove} aria-label={`Remove ${metric.name}`}
+          className="icon-btn -mr-1.5 active:text-red-300">
+          <Trash2 size={16} aria-hidden />
         </button>
       </div>
-      {metric.target && metric.target > 0 && (metric.type === 'counter' || metric.type === 'number') && (
-        <div className="mt-2 h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
-          <div className={cn('h-full rounded-full transition-all', done ? 'bg-emerald-400' : 'bg-gold')}
-            style={{ width: `${Math.min(100, (n / metric.target) * 100)}%` }} />
+      {showStepper ? (
+        <div className="mt-2 flex items-center gap-3">
+          <button type="button" onClick={() => onChange(Math.max(0, n - 1))} disabled={n <= 0}
+            aria-label={`Decrease ${metric.name}`} className="icon-btn icon-btn-solid">
+            <Minus size={18} aria-hidden />
+          </button>
+          <div className="min-w-0 flex-1">
+            <p className="text-center text-lg font-bold leading-none tabular-nums text-gold" aria-live="polite">{n}</p>
+            {bar}
+          </div>
+          <button type="button" onClick={() => onChange(n + 1)}
+            aria-label={`Increase ${metric.name}`}
+            className="icon-btn icon-btn-solid border-gold/30 bg-gold/10 text-gold">
+            <Plus size={18} aria-hidden />
+          </button>
         </div>
-      )}
+      ) : bar}
     </div>
   )
 }

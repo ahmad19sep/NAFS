@@ -31,13 +31,13 @@ export default function LifeNotes({ notes }: Props) {
   const latest = latestBySubject(notes, 'life')
   return (
     <div className="nafs-card p-5">
-      <p className="section-header">Tell the coach about your life</p>
-      <p className="mt-1 text-xs text-muted-foreground leading-relaxed">
+      <h2 className="section-title">Tell the coach about your life</h2>
+      <p className="mt-1.5 max-w-prose text-[13px] leading-relaxed text-muted-foreground">
         Four questions. Your answers are kept in your words and read with your data,
         so the coach can tell you when what you are doing and what you said you want
         have come apart. Update them whenever things change.
       </p>
-      <div className="mt-4 space-y-5">
+      <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-2 md:gap-x-6">
         {LIFE_TOPICS.map((t) => (
           <TopicField key={t.key} topicKey={t.key} question={t.question} hint={t.hint}
             previous={latest.get(t.key) ?? null} />
@@ -46,7 +46,6 @@ export default function LifeNotes({ notes }: Props) {
     </div>
   )
 }
-
 function TopicField({ topicKey, question, hint, previous }: {
   topicKey: string
   question: string
@@ -86,30 +85,33 @@ function TopicField({ topicKey, question, hint, previous }: {
     }
   }
 
+  const fieldId = `life-note-${topicKey}`
+
   return (
-    <div>
-      <p className="text-sm font-semibold text-foreground">{question}</p>
-      <p className="text-[11px] text-muted-foreground">{hint}</p>
+    <div className="flex min-w-0 flex-col">
+      <label htmlFor={fieldId} className="text-[15px] font-semibold leading-snug text-foreground">{question}</label>
+      <p className="mt-0.5 text-xs leading-snug text-muted-foreground">{hint}</p>
       <textarea
+        id={fieldId}
         value={text}
         onChange={(e) => setText(e.target.value)}
         rows={3}
         placeholder="In your own words…"
-        className="log-input mt-2 w-full resize-none text-sm"
+        className="log-input mt-2"
       />
-      <div className="mt-1.5 flex items-center gap-3 min-h-[24px]">
+      {/* Fixed-height row so Save / Saved swapping never shifts the layout */}
+      <div className="mt-2 flex min-h-[36px] flex-wrap items-center gap-3">
         {dirty ? (
-          <button onClick={save} disabled={!text.trim() || saving}
-            className="flex items-center gap-1 rounded-lg bg-gold px-3 py-1.5 text-[11px] font-semibold text-[#0b1a2b]
-                       transition-all active:scale-95 disabled:opacity-40">
-            {saving ? <Loader2 size={12} className="animate-spin" /> : 'Save'}
+          <button type="button" onClick={save} disabled={!text.trim() || saving}
+            className="btn btn-gold btn-sm min-w-[72px]">
+            {saving ? <Loader2 size={14} className="animate-spin" aria-label="Saving" /> : 'Save'}
           </button>
         ) : savedOn ? (
-          <span className="flex items-center gap-1 text-[11px] text-emerald-300">
-            <Check size={11} /> Saved {savedOn}
+          <span role="status" className="flex items-center gap-1.5 text-xs text-emerald-300">
+            <Check size={13} aria-hidden /> Saved {savedOn}
           </span>
         ) : null}
-        {error && <span className="text-[11px] text-red-400">{error}</span>}
+        {error && <span role="alert" className="text-xs font-medium text-red-300">{error}</span>}
       </div>
     </div>
   )

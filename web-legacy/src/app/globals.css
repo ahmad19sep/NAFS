@@ -21,7 +21,7 @@
     --secondary-foreground: 210 40% 96%;
 
     --muted: 212 35% 20%;
-    --muted-foreground: 215 20% 65%;
+    --muted-foreground: 215 20% 68%;
 
     --accent: 42 73% 47%;            /* #C9A227 gold */
     --accent-foreground: 214 52% 11%;
@@ -31,9 +31,28 @@
 
     --border: 212 35% 22%;
     --input: 212 35% 22%;
-    --ring: 193 68% 21%;
+    --ring: 42 73% 47%;
 
     --radius: 0.75rem;
+
+    /* ---- Layout tokens (shared by the nav, page shell and sheets) ---- */
+    --safe-top: env(safe-area-inset-top, 0px);
+    --safe-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-left: env(safe-area-inset-left, 0px);
+    --safe-right: env(safe-area-inset-right, 0px);
+    /* Space the floating dock occupies above the home indicator */
+    --dock-space: 5.5rem;
+    /* Width of the desktop sidebar; 0 below lg */
+    --sidebar-w: 0px;
+
+    --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  }
+
+  @media (min-width: 1024px) {
+    :root {
+      --dock-space: 0px;
+      --sidebar-w: 15rem;
+    }
   }
 
   /* ---- Theme presets (Settings → Preferences → Theme) ---- */
@@ -68,20 +87,32 @@
     @apply bg-background text-foreground;
     font-feature-settings: "rlig" 1, "calt" 1;
     -webkit-tap-highlight-color: transparent;
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
     height: 100%;
+    color-scheme: dark;
   }
 
   body {
-    @apply bg-background text-foreground;
+    @apply text-foreground;
     min-height: 100vh;
-    min-height: -webkit-fill-available;
-    overscroll-behavior: none;
-    /* Ambient depth — soft gold halo top, teal wash bottom. Fixed so it
-       doesn't repaint on scroll; gives every screen a premium feel. */
+    min-height: 100dvh;
+    overscroll-behavior-y: none;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* Ambient depth — soft gold halo top, teal wash bottom. Painted once on a
+     fixed layer behind the page (background-attachment: fixed is janky or
+     ignored on iOS and forces repaints while scrolling). */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
     background-image:
       radial-gradient(60% 40% at 85% -10%, rgba(201, 162, 39, 0.10), transparent 70%),
       radial-gradient(50% 35% at -10% 100%, rgba(15, 76, 92, 0.35), transparent 70%);
-    background-attachment: fixed;
   }
 
   /* iOS-safe scrolling */
@@ -110,18 +141,405 @@
   button, a, [role='button'] {
     -webkit-user-select: none;
     user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  /* Visible keyboard focus everywhere; never on touch/mouse press */
+  :focus-visible {
+    outline: 2px solid rgba(201, 162, 39, 0.75);
+    outline-offset: 2px;
+  }
+  :focus:not(:focus-visible) {
+    outline: none;
+  }
+
+  ::selection {
+    background: rgba(201, 162, 39, 0.3);
+  }
+
+  /* Native form controls inherit the dark theme */
+  input, textarea, select {
+    color-scheme: dark;
+  }
+  textarea {
+    resize: none;
   }
 }
 
 @layer components {
-  /* Glassmorphism card — the main app card style */
+  /* ================= Page shell ================= */
+
+  /* Applied to <main> by the (app) layout — do not re-apply inside pages.
+     Clears the notch (additive) and the floating dock. */
+  .page-container {
+    padding-top: calc(var(--safe-top) + 1rem);
+    padding-bottom: calc(var(--safe-bottom) + var(--dock-space) + 1.5rem);
+    padding-left: var(--safe-left);
+    padding-right: var(--safe-right);
+    overflow-x: clip;
+  }
+  @media (min-width: 1024px) {
+    .page-container {
+      padding-top: 2rem;
+      padding-bottom: 3rem;
+    }
+  }
+
+  /* Centred responsive content column — the outermost element of a page. */
+  .page-shell {
+    @apply mx-auto w-full max-w-xl px-4 md:max-w-3xl md:px-6 lg:max-w-5xl lg:px-8;
+  }
+  /* For single-column reading/forms/chat that should not stretch. */
+  .page-shell-narrow {
+    @apply mx-auto w-full max-w-xl px-4 md:max-w-2xl md:px-6;
+  }
+  /* Vertical rhythm between top-level blocks of a page */
+  .page-stack {
+    @apply flex flex-col gap-4 md:gap-5;
+  }
+  /* Card grid: 1 col on phones, 2 on tablets, 3 on desktop */
+  .page-grid {
+    @apply grid grid-cols-1 gap-4 md:grid-cols-2 md:gap-5 xl:grid-cols-3;
+  }
+  .page-grid-2 {
+    @apply grid grid-cols-1 gap-4 md:grid-cols-2 md:gap-5;
+  }
+
+  /* Page header row (title left, actions right) */
+  .page-header {
+    @apply flex min-h-[44px] items-center justify-between gap-3;
+  }
+  .page-title {
+    @apply text-2xl font-bold leading-tight text-foreground md:text-[28px];
+    font-family: var(--font-display), var(--font-inter), system-ui, sans-serif;
+    letter-spacing: -0.02em;
+  }
+  .page-subtitle {
+    @apply mt-0.5 text-sm leading-snug text-muted-foreground;
+  }
+
+  /* Sticky in-page header that stays clear of the notch. Solid (no blur)
+     so scrolling stays smooth on iPhone. */
+  .page-sticky {
+    @apply sticky top-0 z-30;
+    margin-top: calc((var(--safe-top) + 1rem) * -1);
+    padding-top: calc(var(--safe-top) + 0.75rem);
+    padding-bottom: 0.75rem;
+    background: hsl(var(--background) / 0.96);
+    border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  }
+  @media (min-width: 1024px) {
+    .page-sticky {
+      margin-top: -2rem;
+      padding-top: 1rem;
+    }
+  }
+
+  /* Section header — quiet, refined */
+  .section-header {
+    @apply text-[11px] font-semibold uppercase text-muted-foreground;
+    letter-spacing: 0.14em;
+  }
+  /* Section title row: label left, link/action right */
+  .section-row {
+    @apply mb-2 flex min-h-[28px] items-center justify-between gap-3 px-1;
+  }
+  .section-title {
+    @apply text-base font-semibold leading-tight text-foreground;
+  }
+
+  /* ================= Surfaces ================= */
+
+  /* The main app card. No backdrop-filter: dozens of blurred cards kill
+     scroll performance on iPhone and the gradient reads the same. */
   .nafs-card {
-    @apply rounded-2xl border border-white/10 backdrop-blur-sm;
+    @apply rounded-2xl border border-white/10;
     background: linear-gradient(160deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.03));
     box-shadow:
       0 1px 0 rgba(255, 255, 255, 0.06) inset,
-      0 8px 24px rgba(0, 0, 0, 0.25);
+      0 8px 24px rgba(0, 0, 0, 0.22);
   }
+  /* Add to a card that is itself a link/button */
+  .nafs-card-interactive {
+    @apply cursor-pointer;
+    transition: transform 0.15s var(--ease-out), border-color 0.15s ease, background-color 0.15s ease;
+  }
+  .nafs-card-interactive:active {
+    transform: scale(0.985);
+    border-color: rgba(255, 255, 255, 0.18);
+  }
+  @media (hover: hover) {
+    .nafs-card-interactive:hover { border-color: rgba(255, 255, 255, 0.18); }
+  }
+  /* Highlighted card (hero / featured) */
+  .nafs-card-gold {
+    @apply rounded-2xl border border-gold/25;
+    background: linear-gradient(160deg, rgba(201, 162, 39, 0.12), rgba(15, 76, 92, 0.18));
+    box-shadow:
+      0 1px 0 rgba(255, 255, 255, 0.08) inset,
+      0 10px 28px rgba(0, 0, 0, 0.28);
+  }
+  /* Flat inset surface for nesting inside a card */
+  .surface-inset {
+    @apply rounded-xl border border-white/[0.06] bg-white/[0.04];
+  }
+
+  /* Stat tile: <div class="stat-tile"><span class="stat-value">12</span><span class="stat-label">Streak</span></div> */
+  .stat-tile {
+    @apply flex min-w-0 flex-col gap-1 rounded-xl border border-white/[0.07] bg-white/[0.04] px-3 py-3;
+  }
+  .stat-value {
+    @apply truncate text-xl font-bold leading-none text-foreground;
+    font-family: var(--font-display), var(--font-inter), system-ui, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  .stat-label {
+    @apply truncate text-[11px] font-medium uppercase leading-none text-muted-foreground;
+    letter-spacing: 0.08em;
+  }
+
+  /* List row: icon/leading + text + trailing, 56px min, pressable */
+  .list-row {
+    @apply flex min-h-[56px] w-full items-center gap-3 px-4 py-3 text-left;
+    transition: background-color 0.12s ease;
+  }
+  .list-row:active { background-color: rgba(255, 255, 255, 0.06); }
+  @media (hover: hover) {
+    .list-row:hover { background-color: rgba(255, 255, 255, 0.04); }
+  }
+  /* Wrap rows in this inside a card for hairline dividers */
+  .list-group {
+    @apply divide-y divide-white/[0.06] overflow-hidden rounded-2xl;
+  }
+  .list-row-title {
+    @apply truncate text-[15px] font-medium leading-snug text-foreground;
+  }
+  .list-row-sub {
+    @apply truncate text-xs leading-snug text-muted-foreground;
+  }
+  /* Leading icon tile for rows / headers */
+  .icon-tile {
+    @apply flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl border border-white/10 bg-white/[0.06] text-foreground;
+  }
+  .icon-tile-gold {
+    @apply border-gold/25 bg-gold/10 text-gold;
+  }
+
+  /* ================= Buttons ================= */
+
+  /* Base: <button class="btn btn-gold">, btn-secondary, btn-ghost, btn-teal, btn-danger */
+  .btn {
+    @apply inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl px-4 text-sm font-semibold;
+    transition: transform 0.12s var(--ease-out), background-color 0.15s ease, border-color 0.15s ease, opacity 0.15s ease, filter 0.15s ease;
+  }
+  .btn:active:not(:disabled) { transform: scale(0.97); }
+  .btn:disabled, .btn[aria-disabled='true'] { @apply cursor-not-allowed opacity-50; }
+  .btn-lg { @apply min-h-[52px] rounded-2xl px-5 text-base; }
+  .btn-sm { @apply min-h-[36px] rounded-lg px-3 text-[13px]; }
+  .btn-block { @apply w-full; }
+
+  .btn-secondary {
+    @apply border border-white/10 bg-white/[0.07] text-foreground;
+  }
+  .btn-secondary:active:not(:disabled) { background-color: rgba(255, 255, 255, 0.12); }
+  .btn-ghost {
+    @apply bg-transparent text-muted-foreground;
+  }
+  .btn-ghost:active:not(:disabled) { background-color: rgba(255, 255, 255, 0.08); }
+  .btn-teal {
+    @apply bg-primary text-white;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  }
+  .btn-teal:active:not(:disabled) { background-color: #1a6478; }
+  .btn-danger {
+    @apply border border-red-400/30 bg-red-500/15 text-red-300;
+  }
+  .btn-danger:active:not(:disabled) { background-color: rgba(239, 68, 68, 0.25); }
+  @media (hover: hover) {
+    .btn-secondary:hover:not(:disabled) { background-color: rgba(255, 255, 255, 0.11); }
+    .btn-ghost:hover:not(:disabled) { background-color: rgba(255, 255, 255, 0.06); color: hsl(var(--foreground)); }
+    .btn-teal:hover:not(:disabled) { background-color: #1a6478; }
+    .btn-danger:hover:not(:disabled) { background-color: rgba(239, 68, 68, 0.22); }
+  }
+
+  /* Square 44px icon button — always give it an aria-label */
+  .icon-btn {
+    @apply inline-flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-xl text-muted-foreground;
+    transition: transform 0.12s var(--ease-out), background-color 0.15s ease, color 0.15s ease;
+  }
+  .icon-btn:active:not(:disabled) {
+    transform: scale(0.92);
+    background-color: rgba(255, 255, 255, 0.1);
+  }
+  .icon-btn:disabled { @apply opacity-40; }
+  .icon-btn-solid { @apply border border-white/10 bg-white/[0.06] text-foreground; }
+  @media (hover: hover) {
+    .icon-btn:hover:not(:disabled) { background-color: rgba(255, 255, 255, 0.08); color: hsl(var(--foreground)); }
+  }
+
+  /* Chip / filter pill. Add .chip-active (or aria-pressed/aria-selected=true) when selected */
+  .chip {
+    @apply inline-flex min-h-[36px] flex-shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full border border-white/10 bg-white/[0.05] px-3.5 text-[13px] font-medium text-muted-foreground;
+    transition: transform 0.12s var(--ease-out), background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  }
+  .chip:active { transform: scale(0.96); }
+  .chip-active,
+  .chip[aria-pressed='true'],
+  .chip[aria-selected='true'] {
+    @apply border-gold/50 bg-gold/15 text-gold;
+  }
+  /* Static label pill (status, count) */
+  .badge {
+    @apply inline-flex items-center gap-1 rounded-full bg-white/[0.08] px-2 py-0.5 text-[11px] font-semibold leading-4 text-muted-foreground;
+  }
+  .badge-gold { @apply bg-gold/15 text-gold; }
+  .badge-green { @apply bg-emerald-400/15 text-emerald-300; }
+  .badge-red { @apply bg-red-500/15 text-red-300; }
+
+  /* Segmented control: <div class="segmented"><button class="segmented-item" aria-selected="true"> */
+  .segmented {
+    @apply flex rounded-xl border border-white/[0.08] bg-white/[0.04] p-1;
+  }
+  .segmented-item {
+    @apply flex min-h-[36px] flex-1 items-center justify-center gap-1.5 rounded-lg px-3 text-[13px] font-medium text-muted-foreground;
+    transition: background-color 0.15s ease, color 0.15s ease;
+  }
+  .segmented-item[aria-selected='true'],
+  .segmented-item.active {
+    @apply bg-white/10 font-semibold text-foreground;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  }
+
+  /* ================= Forms ================= */
+
+  /* Text field. 16px text so iOS never zooms on focus. */
+  .log-input {
+    @apply w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3
+           text-base text-foreground placeholder:text-muted-foreground/70;
+    min-height: 48px;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+    -webkit-appearance: none;
+    appearance: none;
+  }
+  .log-input:focus {
+    outline: none;
+    border-color: rgba(201, 162, 39, 0.55);
+    background-color: rgba(255, 255, 255, 0.07);
+    box-shadow: 0 0 0 3px rgba(201, 162, 39, 0.18);
+  }
+  .log-input:disabled { @apply cursor-not-allowed opacity-60; }
+  .field-label {
+    @apply mb-1.5 block text-[13px] font-medium text-muted-foreground;
+  }
+  .field-hint {
+    @apply mt-1.5 text-xs leading-snug text-muted-foreground;
+  }
+  .field-error {
+    @apply mt-1.5 text-xs font-medium leading-snug text-red-300;
+  }
+
+  /* ================= Sheets / modals ================= */
+
+  /* Overlay — covers the full screen (and the nav: z-60 > z-50). On phones
+     it reserves the dock's space so sheet content sits above the nav and
+     the home indicator. Combine with items-end (sheet) or items-center. */
+  .modal-overlay {
+    @apply fixed inset-0 z-[60] flex justify-center bg-black/70;
+    overscroll-behavior: contain;
+    padding-bottom: calc(var(--safe-bottom) + 96px);
+    animation: nafs-fade 0.18s ease-out both;
+  }
+  @media (min-width: 640px) {
+    .modal-overlay { padding: 1.5rem; }
+  }
+  @media (min-width: 1024px) {
+    /* Centre dialogs over the content column, not under the sidebar */
+    .modal-overlay { padding-left: calc(var(--sidebar-w) + 1.5rem); }
+  }
+
+  /* The inner sheet/dialog container */
+  .modal-sheet {
+    @apply w-full max-w-md overflow-hidden rounded-t-3xl border-t border-white/10 sm:rounded-3xl sm:border;
+    background: hsl(var(--popover));
+    max-height: calc(100vh - var(--safe-bottom) - var(--safe-top) - 112px);
+    max-height: calc(100dvh - var(--safe-bottom) - var(--safe-top) - 112px);
+    overscroll-behavior: contain;
+    box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.45);
+    animation: nafs-sheet 0.28s var(--ease-out) backwards;
+  }
+  @media (min-width: 640px) {
+    .modal-sheet {
+      max-height: min(90vh, 760px);
+      max-height: min(90dvh, 760px);
+    }
+  }
+  .modal-sheet-scroll {
+    @apply overflow-y-auto;
+    max-height: inherit;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+  /* Grab handle: <div class="sheet-handle" /> as the first child of a sheet */
+  .sheet-handle {
+    @apply mx-auto mb-1 mt-2.5 h-1 w-10 flex-shrink-0 rounded-full bg-white/20;
+  }
+  .sheet-header {
+    @apply flex min-h-[52px] flex-shrink-0 items-center justify-between gap-3 px-5 pb-2 pt-1;
+  }
+  .sheet-title {
+    @apply text-lg font-bold leading-tight text-foreground;
+    font-family: var(--font-display), var(--font-inter), system-ui, sans-serif;
+    letter-spacing: -0.02em;
+  }
+  .sheet-body { @apply px-5 pb-5; }
+  /* Pinned action bar at the bottom of a sheet */
+  .sheet-footer {
+    @apply flex flex-shrink-0 gap-2 border-t border-white/[0.08] px-5 py-3;
+    background: hsl(var(--popover));
+  }
+
+  /* ================= Loading / empty ================= */
+
+  /* Skeleton block: <div class="skeleton h-4 w-32" />. Opacity-only pulse
+     (compositor friendly). */
+  .skeleton {
+    @apply rounded-lg bg-white/[0.08];
+    animation: nafs-pulse 1.4s ease-in-out infinite;
+  }
+  .skeleton-text { @apply h-3 rounded-md; }
+  .skeleton-circle { @apply rounded-full; }
+
+  .empty-state {
+    @apply flex flex-col items-center justify-center px-6 py-10 text-center;
+  }
+  .empty-state-icon {
+    @apply mb-3 flex h-14 w-14 items-center justify-center rounded-2xl border border-white/10 bg-white/[0.05] text-muted-foreground;
+  }
+  .empty-state-title { @apply text-base font-semibold text-foreground; }
+  .empty-state-text {
+    @apply mt-1 max-w-[280px] text-sm leading-relaxed text-muted-foreground;
+  }
+
+  /* Inline error / notice banners */
+  .notice {
+    @apply flex items-start gap-2.5 rounded-xl border border-white/10 bg-white/[0.05] px-3.5 py-3 text-sm leading-snug text-foreground;
+  }
+  .notice-error { @apply border-red-400/30 bg-red-500/10 text-red-200; }
+  .notice-gold { @apply border-gold/30 bg-gold/10 text-foreground; }
+
+  /* Thin progress bar: <div class="progress-track"><div class="progress-fill" style="width:40%"/></div> */
+  .progress-track {
+    @apply h-1.5 w-full overflow-hidden rounded-full bg-white/10;
+  }
+  .progress-fill {
+    @apply h-full rounded-full;
+    background: linear-gradient(90deg, #C9A227, #E0BC45);
+    transition: width 0.4s var(--ease-out);
+  }
+
+  .divider { @apply h-px w-full bg-white/[0.08]; }
+
+  /* ================= Existing brand pieces ================= */
 
   /* Gold gradient text */
   .text-gold-gradient {
@@ -152,70 +570,24 @@
     @apply bg-white/20 border border-white/30;
   }
 
-  /* (Bottom nav is a floating dock styled inline in BottomNav.tsx) */
-
-  /* Modal/sheet overlay — covers full screen, but reserves space at the
-     bottom on mobile so the modal content sits above the BottomNav.
-     Also locks horizontal overflow on small screens. */
-  .modal-overlay {
-    @apply fixed inset-0 z-[60] flex justify-center bg-black/70;
-    overscroll-behavior: contain;
-    /* Mobile: leave room for the ~80px BottomNav + iOS safe area */
-    padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 96px);
-  }
-  @media (min-width: 640px) {
-    .modal-overlay { padding-bottom: 0; }
-  }
-
-  /* The inner sheet/dialog container */
-  .modal-sheet {
-    @apply w-full max-w-md bg-[#0f2235] border-t sm:border border-white/10
-           rounded-t-3xl sm:rounded-3xl overflow-hidden;
-    max-height: calc(100vh - env(safe-area-inset-bottom, 0px) - 100px);
-    overscroll-behavior: contain;
-  }
-  @media (min-width: 640px) {
-    .modal-sheet { max-height: 90vh; }
-  }
-  .modal-sheet-scroll {
-    @apply overflow-y-auto;
-    max-height: inherit;
-    -webkit-overflow-scrolling: touch;
-    overscroll-behavior: contain;
-  }
-
-  /* Page container — accounts for the floating dock + iOS notch */
-  .page-container {
-    @apply pb-32 pt-4;
-    padding-top: env(safe-area-inset-top, 1rem);
-  }
-
   /* Streak badge */
   .streak-badge {
-    @apply inline-flex items-center gap-1 rounded-full bg-gold/20 px-3 py-1 text-sm font-semibold text-gold;
+    @apply inline-flex items-center gap-1 rounded-full border border-gold/25 bg-gold/15 px-3 py-1 text-sm font-semibold text-gold;
+    font-variant-numeric: tabular-nums;
   }
 
   /* Mood emoji button */
   .mood-btn {
-    @apply flex h-12 w-12 items-center justify-center rounded-xl border border-white/10 text-2xl
-           transition-all duration-200 hover:border-gold/50 hover:bg-gold/10 hover:scale-110;
+    @apply flex h-12 w-12 items-center justify-center rounded-xl border border-white/10 text-2xl;
+    transition: transform 0.15s var(--ease-out), border-color 0.15s ease, background-color 0.15s ease, box-shadow 0.15s ease;
+  }
+  .mood-btn:active { transform: scale(0.92); }
+  @media (hover: hover) {
+    .mood-btn:hover { @apply border-gold/50 bg-gold/10; }
   }
   .mood-btn.selected {
-    @apply border-gold bg-gold/20 scale-110 shadow-[0_0_12px_rgba(201,162,39,0.4)];
-  }
-
-  /* Log input field */
-  .log-input {
-    @apply w-full rounded-xl border border-white/10 bg-white/5 px-4 py-3
-           text-foreground placeholder:text-muted-foreground
-           focus:border-gold/50 focus:outline-none focus:ring-2 focus:ring-gold/20
-           transition-all duration-200;
-  }
-
-  /* Section header — quiet, refined */
-  .section-header {
-    @apply text-[11px] font-medium uppercase text-muted-foreground/80;
-    letter-spacing: 0.14em;
+    @apply border-gold bg-gold/20 shadow-[0_0_12px_rgba(201,162,39,0.4)];
+    transform: scale(1.08);
   }
 }
 
@@ -225,23 +597,88 @@
     font-variant-numeric: tabular-nums;
   }
 
-  /* Staggered entrance — apply .anim-up with .anim-d1..d5 for cascade */
+  /* Staggered entrance — apply .anim-up with .anim-d1..d5 for cascade.
+     fill-mode is "backwards" so no transform lingers afterwards (a lingering
+     transform would trap position:fixed children such as modals). */
   .anim-up {
-    animation: slide-up 0.5s cubic-bezier(0.16, 1, 0.3, 1) both;
+    animation: nafs-rise 0.42s var(--ease-out) backwards;
   }
-  .anim-d1 { animation-delay: 0.05s; }
-  .anim-d2 { animation-delay: 0.12s; }
-  .anim-d3 { animation-delay: 0.19s; }
-  .anim-d4 { animation-delay: 0.26s; }
-  .anim-d5 { animation-delay: 0.33s; }
+  .anim-fade {
+    animation: nafs-fade 0.25s ease-out backwards;
+  }
+  .anim-d1 { animation-delay: 0.04s; }
+  .anim-d2 { animation-delay: 0.08s; }
+  .anim-d3 { animation-delay: 0.12s; }
+  .anim-d4 { animation-delay: 0.16s; }
+  .anim-d5 { animation-delay: 0.2s; }
 
-  /* Gold CTA — the brand action button */
+  /* Gold CTA — the brand action button (size it yourself, or add .btn) */
   .btn-gold {
-    @apply rounded-xl font-semibold text-[#0b1a2b] transition-all active:scale-[0.98] disabled:opacity-50;
+    @apply rounded-xl font-semibold text-[#0b1a2b] disabled:opacity-50;
     background: linear-gradient(180deg, #E0BC45, #C9A227);
-    box-shadow: 0 6px 18px rgba(201, 162, 39, 0.25), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    box-shadow: 0 6px 18px rgba(201, 162, 39, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.35);
+    transition: transform 0.12s var(--ease-out), filter 0.15s ease, opacity 0.15s ease;
   }
-  .btn-gold:hover { filter: brightness(1.06); }
+  .btn-gold:active:not(:disabled) {
+    transform: scale(0.97);
+    filter: brightness(0.94);
+  }
+  .btn-gold:disabled { cursor: not-allowed; box-shadow: none; }
+  @media (hover: hover) {
+    .btn-gold:hover:not(:disabled) { filter: brightness(1.06); }
+  }
+
+  /* Instant pressed feedback for any tappable element */
+  .pressable {
+    transition: transform 0.12s var(--ease-out), opacity 0.12s ease;
+  }
+  .pressable:active { transform: scale(0.97); }
+  .pressable-dim:active { opacity: 0.7; }
+
+  /* Explicit focus ring for custom controls */
+  .focus-ring:focus-visible {
+    outline: 2px solid rgba(201, 162, 39, 0.75);
+    outline-offset: 2px;
+  }
+
+  /* Minimum tap target */
+  .tap-target { min-height: 44px; min-width: 44px; }
+
+  /* Safe-area helpers */
+  .pt-safe { padding-top: var(--safe-top); }
+  .pb-safe { padding-bottom: var(--safe-bottom); }
+  .pb-safe-4 { padding-bottom: calc(var(--safe-bottom) + 1rem); }
+  .mt-safe { margin-top: var(--safe-top); }
+  .top-safe { top: var(--safe-top); }
+  /* Clears the floating dock (0 on desktop where the nav is a sidebar) */
+  .pb-dock { padding-bottom: calc(var(--safe-bottom) + var(--dock-space) + 1rem); }
+  /* Position a fixed element just above the dock */
+  .bottom-dock { bottom: calc(var(--safe-bottom) + var(--dock-space) + 0.75rem); }
+  /* Offset a fixed, full-width element past the desktop sidebar */
+  .left-sidebar { left: var(--sidebar-w); }
+  .pl-sidebar { padding-left: var(--sidebar-w); }
+
+  /* Full-height helpers that track the iOS dynamic viewport */
+  .min-h-app {
+    min-height: 100vh;
+    min-height: 100dvh;
+  }
+  .h-app {
+    height: 100vh;
+    height: 100dvh;
+  }
+  /* Height of the visible page area inside the (app) layout (for chat-style
+     screens that must fill the viewport without scrolling the document). */
+  .h-page {
+    height: calc(100vh - var(--safe-top) - var(--safe-bottom) - var(--dock-space) - 2.5rem);
+    height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - var(--dock-space) - 2.5rem);
+  }
+  @media (min-width: 1024px) {
+    .h-page {
+      height: calc(100vh - 5rem);
+      height: calc(100dvh - 5rem);
+    }
+  }
 
   /* Glow effects */
   .glow-teal {
@@ -259,21 +696,76 @@
   .scrollbar-hide::-webkit-scrollbar {
     display: none;
   }
+  /* Horizontal chip/tab scroller that bleeds to the screen edge */
+  .scroll-x {
+    @apply flex gap-2 overflow-x-auto;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+  }
+  .scroll-x::-webkit-scrollbar { display: none; }
+
+  /* Skip rendering work for long off-screen lists */
+  .cv-auto {
+    content-visibility: auto;
+    contain-intrinsic-size: auto 240px;
+  }
+}
+
+@keyframes nafs-rise {
+  from { transform: translateY(12px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@keyframes nafs-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes nafs-sheet {
+  from { transform: translateY(24px); opacity: 0; }
+  to { transform: translateY(0); opacity: 1; }
+}
+@keyframes nafs-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
+/* iOS zooms the page when a focused field's text is under 16px. Enforce the
+   floor on touch devices regardless of per-screen text-sm/text-xs classes. */
+@media (hover: none) and (pointer: coarse) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  textarea,
+  select {
+    font-size: 16px !important;
+  }
+}
+
+/* Respect the system "Reduce Motion" setting */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0s !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* Custom scrollbar for desktop */
 @media (hover: hover) {
   ::-webkit-scrollbar {
-    width: 4px;
+    width: 6px;
+    height: 6px;
   }
   ::-webkit-scrollbar-track {
     background: transparent;
   }
   ::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.1);
-    border-radius: 2px;
+    background: rgba(255, 255, 255, 0.12);
+    border-radius: 3px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.2);
+    background: rgba(255, 255, 255, 0.22);
   }
 }
