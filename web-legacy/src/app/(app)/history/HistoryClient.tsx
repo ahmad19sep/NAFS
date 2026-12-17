@@ -4,10 +4,11 @@ import { useMemo, useState, useEffect, useCallback } from 'react'
 import Link from 'next/link'
 import { useSearchParams } from 'next/navigation'
 import {
-  Printer, Sparkles, Repeat, Moon, Target, HeartPulse, ListChecks, ChevronRight, Check, X,
+  Printer, Sparkles, Repeat, Moon, Target, HeartPulse, ListChecks, ChevronRight, Check, Circle, TrendingUp,
   type LucideIcon,
 } from 'lucide-react'
 import PageHeader from '@/components/ui/PageHeader'
+import Segmented from '@/components/ui/Segmented'
 import { cn } from '@/lib/utils'
 import HistoryGraph from '@/components/HistoryGraph'
 import DayDetailPanel from '@/components/DayDetailPanel'
@@ -15,7 +16,7 @@ import {
   computeHabitsHistory, computeDeenHistory, computeChallengesHistory,
   computeHealthHistory,
   computeDailyTasksHistory, computeWeeklyTasksHistory, computeMonthlyTasksHistory,
-  combineDayScores, deltaVsPrev,
+  combineDayScores, deltaVsPrev, formatPrettyDate,
   type DayScore,
 } from '@/lib/history'
 import type { Habit, HabitLog } from '@/types'
@@ -46,6 +47,19 @@ const FEATURES: { key: FeatureKey; label: string; Icon: LucideIcon; accent: 'gol
 
 const VALID_TABS: FeatureKey[] = ['overall', 'habits', 'deen', 'challenges', 'health', 'tasks']
 const VALID_PERIODS: TaskType[] = ['daily', 'weekly', 'monthly']
+const PERIOD_OPTIONS: { value: TaskType; label: string }[] = [
+  { value: 'daily', label: 'Daily' },
+  { value: 'weekly', label: 'Weekly' },
+  { value: 'monthly', label: 'Monthly' },
+]
+const MONTH_NAMES = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+
+/** Heading for one bar: a day, the week starting on it, or its month. */
+function entryLabel(date: string, unit: 'day' | 'week' | 'month'): string {
+  if (unit === 'week') return `Week of ${formatPrettyDate(date)}`
+  if (unit === 'month') return `${MONTH_NAMES[Number(date.slice(5, 7)) - 1] ?? ''} ${date.slice(0, 4)}`
+  return formatPrettyDate(date)
+}
 
 export default function HistoryPageClient({
   today, deenEnabled, habits, habitLogs30, prayerLogs30,
@@ -71,7 +85,7 @@ export default function HistoryPageClient({
     const p = (searchParams.get('period') as TaskType) ?? 'daily'
     if (VALID_PERIODS.includes(p)) setTaskPeriod(p)
     setSelectedDate(null)
-  }, [searchParams])
+  }, [searchParams, deenEnabled])
 
   // Per-feature 30-day arrays
   const habitsHistory     = useMemo(() => computeHabitsHistory(habits as Habit[], habitLogs30 as HabitLog[], today), [habits, habitLogs30, today])
@@ -111,6 +125,17 @@ export default function HistoryPageClient({
   function selectTab(t: FeatureKey) { setTab(t); setSelectedDate(null) }
   function selectPeriod(p: TaskType) { setTaskPeriod(p); setSelectedDate(null) }
   const closeDetail = useCallback(() => setSelectedDate(null), [])
+
+  const unit: 'day' | 'week' | 'month' =
+    tab === 'tasks' && taskPeriod === 'weekly' ? 'week'
+    : tab === 'tasks' && taskPeriod === 'monthly' ? 'month'
+    : 'day'
+  const selectedIndex = selectedDate ? days.findIndex((d) => d.date === selectedDate) : -1
+  const stepDetail = (dir: -1 | 1) => {
+    const next = days[selectedIndex + dir]
+    if (selectedIndex !== -1 && next) setSelectedDate(next.date)
+  }
+  const describeBar = useCallback((d: DayScore) => entryLabel(d.date, unit), [unit])
 
   // Stats
   const { valid, avg, best, perfectDays, goodStreak } = useMemo(() => {
@@ -163,12 +188,17 @@ export default function HistoryPageClient({
     <div className="page-shell page-stack">
       <PageHeader
         title="History"
-        subtitle="Trends"
+        subtitle="Last 30 days"
         backHref="/dashboard"
         actions={
-          <Link href="/reports" className="btn btn-secondary btn-sm text-gold">
-            <Printer size={14} aria-hidden /> Report
-          </Link>
+          <>
+            <Link href="/insights" prefetch aria-label="Insights" className="icon-btn">
+              <TrendingUp size={20} aria-hidden />
+            </Link>
+            <Link href="/reports" className="btn btn-secondary px-3 text-[13px]">
+              <Printer size={15} aria-hidden /> Report
+            </Link>
+          </>
         }
       />
 
@@ -185,23 +215,16 @@ export default function HistoryPageClient({
 
       {/* Task period sub-toggle */}
       {tab === 'tasks' && (
-        <div className="segmented" role="tablist" aria-label="Task period">
-          {(['daily', 'weekly', 'monthly'] as TaskType[]).map((p) => (
-            <button key={p} type="button" role="tab" aria-selected={taskPeriod === p}
-              onClick={() => selectPeriod(p)}
-              className="segmented-item min-h-[40px] capitalize">
-              {p}
-            </button>
-          ))}
-        </div>
+        <Segmented label="Task period" value={taskPeriod} onChange={selectPeriod} options={PERIOD_OPTIONS}
+          className="md:max-w-sm" />
       )}
 
       {/* Stat tiles */}
       <div className="grid grid-cols-2 gap-3 min-[420px]:grid-cols-4">
-        <StatTile label="Avg" value={`${avg}%`} tone="gold" />
-        <StatTile label="Best" value={`${best}%`} tone="emerald" />
-        <StatTile label="Perfect" value={`${perfectDays}`} tone="emerald" />
-        <StatTile label="Streak" value={`${goodStreak}`} tone="orange" />
+        <StatTile label="Average" value={valid.length > 0 ? `${avg}%` : '–'} />
+        <StatTile label="Best" value={valid.length > 0 ? `${best}%` : '–'} />
+        <StatTile label={`Perfect ${unit}s`} value={`${perfectDays}`} />
+        <StatTile label="Streak" value={`${goodStreak}`} hint={`${unit}${goodStreak === 1 ? '' : 's'} at 50%+`} />
       </div>
 
       <div className="grid grid-cols-1 gap-4 md:gap-5 lg:grid-cols-5">
@@ -214,12 +237,16 @@ export default function HistoryPageClient({
             today={todayAnchor}
             title={headTitle}
             accent={tab === 'tasks' ? 'emerald' : FEATURES.find((f) => f.key === tab)!.accent}
+            startLabel={days[0] ? entryLabel(days[0].date, unit) : undefined}
+            endLabel={unit === 'week' ? 'This week' : unit === 'month' ? 'This month' : 'Today'}
+            describe={describeBar}
           />
 
           {valid.length === 0 && (
-            <p className="px-1 text-sm leading-relaxed text-muted-foreground">
-              Nothing recorded here yet. Log something and it shows up in this chart.
-            </p>
+            <div className="notice">
+              <Circle size={16} className="mt-0.5 flex-shrink-0 text-muted-foreground" aria-hidden />
+              <span className="text-muted-foreground">Nothing recorded here yet. Log something and it shows up in this chart.</span>
+            </div>
           )}
 
           {selected ? (
@@ -228,6 +255,11 @@ export default function HistoryPageClient({
               prevPct={delta?.prevPct}
               today={todayAnchor}
               onClose={closeDetail}
+              onStep={stepDetail}
+              canPrev={selectedIndex > 0}
+              canNext={selectedIndex !== -1 && selectedIndex < days.length - 1}
+              unit={unit}
+              heading={unit === 'day' ? undefined : entryLabel(selected.date, unit)}
             >
               {tab === 'overall' ? (
                 <div className="space-y-2.5">
@@ -246,7 +278,7 @@ export default function HistoryPageClient({
               ) : null}
             </DayDetailPanel>
           ) : valid.length > 0 ? (
-            <p className="px-1 text-xs text-muted-foreground">Tap a bar to see that day in detail.</p>
+            <p className="px-1 text-xs text-muted-foreground">Tap a bar to see that {unit} in detail, then step through with the arrows.</p>
           ) : null}
         </div>
 
@@ -260,7 +292,9 @@ export default function HistoryPageClient({
                   <span className="icon-tile"><f.Icon size={18} aria-hidden /></span>
                   <div className="min-w-0 flex-1">
                     <p className="list-row-title">{f.label}</p>
-                    <p className="list-row-sub tabular-nums">avg {f.avg}% · {f.tracked} days tracked</p>
+                    <p className="list-row-sub tabular-nums">
+                      {f.tracked > 0 ? `avg ${f.avg}% · ${f.tracked} day${f.tracked === 1 ? '' : 's'} tracked` : 'Nothing tracked yet'}
+                    </p>
                   </div>
                   <div className="flex h-7 w-20 flex-shrink-0 items-end gap-[2px]" aria-hidden>
                     {f.days.map((day, i) => (
@@ -281,15 +315,26 @@ export default function HistoryPageClient({
           </section>
         )}
       </div>
+
+      <Link href="/insights" prefetch className="nafs-card nafs-card-interactive list-row rounded-2xl">
+        <span className="icon-tile icon-tile-gold"><TrendingUp size={18} aria-hidden /></span>
+        <span className="min-w-0 flex-1">
+          <span className="list-row-title block">Insights</span>
+          <span className="list-row-sub block">Six-month streak calendar, weekday patterns and takeaways</span>
+        </span>
+        <ChevronRight size={16} className="flex-shrink-0 text-muted-foreground" aria-hidden />
+      </Link>
     </div>
   )
 }
 
-function StatTile({ label, value, tone }: { label: string; value: string; tone: 'gold' | 'emerald' | 'orange' }) {
-  const colors = { gold: 'text-gold', emerald: 'text-emerald-400', orange: 'text-orange-400' }
+function StatTile({ label, value, hint }: { label: string; value: string; hint?: string }) {
   return (
     <div className="stat-tile">
-      <span className={cn('stat-value', colors[tone])}>{value}</span>
+      <span className="flex min-w-0 items-baseline gap-1.5">
+        <span className="stat-value">{value}</span>
+        {hint && <span className="truncate text-[11px] text-muted-foreground">{hint}</span>}
+      </span>
       <span className="stat-label">{label}</span>
     </div>
   )
@@ -328,13 +373,13 @@ function TasksDayDetail({ date, tasks }: { date: string; tasks: Task[] }) {
             t.priority === 'high' ? 'bg-red-500' : t.priority === 'medium' ? 'bg-gold' : 'bg-white/30'
           )} />
           <span className={cn('min-w-0 flex-1 truncate',
-            t.status === 'completed' ? 'text-emerald-400 line-through' : 'text-foreground'
+            t.status === 'completed' ? 'text-muted-foreground line-through' : 'text-foreground'
           )}>{t.title}</span>
           <span className={cn('inline-flex flex-shrink-0 items-center gap-1 text-xs',
-            t.status === 'completed' ? 'text-emerald-400' : 'text-red-400'
+            t.status === 'completed' ? 'text-emerald-400' : 'text-muted-foreground'
           )}>
-            {t.status === 'completed' ? <Check size={12} aria-hidden /> : <X size={12} aria-hidden />}
-            {t.status === 'completed' ? 'done' : 'missed'}
+            {t.status === 'completed' ? <Check size={12} aria-hidden /> : <Circle size={12} aria-hidden />}
+            {t.status === 'completed' ? 'Done' : 'Not done'}
           </span>
         </div>
       ))}

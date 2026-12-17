@@ -2,7 +2,7 @@
 
 import { memo, useMemo } from 'react'
 import { cn } from '@/lib/utils'
-import type { DayScore } from '@/lib/history'
+import { formatPrettyDate, type DayScore } from '@/lib/history'
 
 interface Props {
   days: DayScore[]
@@ -12,6 +12,11 @@ interface Props {
   title?: string
   /** Bar color override — defaults to score-based gradient */
   accent?: 'gold' | 'teal' | 'emerald' | 'pink' | 'red'
+  /** Axis captions under the first and last bar. Default: the first date and "Today". */
+  startLabel?: string
+  endLabel?: string
+  /** Spoken label for one bar. Default: the date. */
+  describe?: (day: DayScore) => string
 }
 
 function barColor(pct: number, accent: Props['accent']): string {
@@ -29,7 +34,7 @@ function barColor(pct: number, accent: Props['accent']): string {
   return map[accent] + intensity
 }
 
-function HistoryGraph({ days, selectedDate, onSelect, today, title, accent }: Props) {
+function HistoryGraph({ days, selectedDate, onSelect, today, title, accent, startLabel, endLabel, describe }: Props) {
   const { avg, best } = useMemo(() => {
     const valid = days.filter((d) => d.max > 0)
     return {
@@ -40,18 +45,26 @@ function HistoryGraph({ days, selectedDate, onSelect, today, title, accent }: Pr
     }
   }, [days])
 
+  const first = days[0]
+  const last = days[days.length - 1]
+  const leftCaption = startLabel ?? (first ? formatPrettyDate(first.date) : '')
+  const rightCaption = endLabel ?? (last ? (last.date === today ? 'Today' : formatPrettyDate(last.date)) : '')
+
   return (
     <div className="nafs-card p-4 md:p-5">
-      <div className="mb-3 flex items-center justify-between gap-3">
+      <div className="mb-3 flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
         <p className="section-header min-w-0 truncate">{title ?? 'Last 30 days'}</p>
         <div className="flex flex-shrink-0 items-center gap-3 text-xs">
           <span className="text-muted-foreground">avg <span className="font-semibold tabular-nums text-foreground">{avg}%</span></span>
-          <span className="text-muted-foreground">best <span className="font-semibold tabular-nums text-emerald-400">{best}%</span></span>
+          <span className="text-muted-foreground">best <span className="font-semibold tabular-nums text-foreground">{best}%</span></span>
         </div>
       </div>
 
       {/* Each column is a full-height tap target; the bar inside carries the value. */}
-      <div className="flex h-28 items-stretch gap-[2px] md:h-36" role="group" aria-label={title ?? 'Last 30 days'}>
+      <div className="relative flex h-32 items-stretch gap-[2px] md:h-40" role="group" aria-label={title ?? 'Last 30 days'}>
+        {/* Quiet guides at 100% and 50% */}
+        <span aria-hidden className="pointer-events-none absolute inset-x-0 top-0 border-t border-dashed border-white/[0.07]" />
+        <span aria-hidden className="pointer-events-none absolute inset-x-0 top-1/2 border-t border-dashed border-white/[0.07]" />
         {days.map((d) => {
           const isSelected = d.date === selectedDate
           const isToday = d.date === today
@@ -59,7 +72,7 @@ function HistoryGraph({ days, selectedDate, onSelect, today, title, accent }: Pr
             <button
               key={d.date}
               type="button"
-              aria-label={`${d.date}: ${d.pct}%`}
+              aria-label={`${describe ? describe(d) : formatPrettyDate(d.date)}: ${d.max > 0 ? `${d.pct} percent` : 'no data'}`}
               aria-pressed={isSelected}
               onClick={() => onSelect(isSelected ? null : d.date)}
               className={cn(
@@ -70,7 +83,7 @@ function HistoryGraph({ days, selectedDate, onSelect, today, title, accent }: Pr
             >
               <span
                 className={cn(
-                  'absolute inset-x-0 bottom-0 block rounded-sm transition-opacity',
+                  'absolute inset-x-0 bottom-0 mx-auto block max-w-[28px] rounded-t-[4px] rounded-b-[1px] transition-opacity',
                   barColor(d.pct, accent),
                   isSelected
                     ? 'opacity-100 ring-2 ring-gold'
@@ -86,8 +99,8 @@ function HistoryGraph({ days, selectedDate, onSelect, today, title, accent }: Pr
         })}
       </div>
       <div className="mt-2 flex justify-between text-[11px] text-muted-foreground">
-        <span>30 days ago</span>
-        <span>today →</span>
+        <span>{leftCaption}</span>
+        <span>{rightCaption}</span>
       </div>
     </div>
   )

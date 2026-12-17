@@ -10,15 +10,13 @@ export default function ChallengesLoading() {
         <div className="skeleton h-11 w-20 rounded-xl" />
       </div>
 
-      <div className="nafs-card space-y-3 p-4">
-        <div className="flex items-center justify-between">
-          <div className="space-y-2">
-            <div className="skeleton h-4 w-44" />
-            <div className="skeleton h-3 w-36 opacity-70" />
-          </div>
-          <div className="skeleton h-7 w-12" />
+      <div className="nafs-card flex items-center gap-4 p-4">
+        <div className="skeleton h-[76px] w-[76px] flex-shrink-0 rounded-full" />
+        <div className="min-w-0 flex-1 space-y-2.5">
+          <div className="skeleton h-3 w-20 opacity-70" />
+          <div className="skeleton h-5 w-32" />
+          <div className="skeleton h-3 w-40 opacity-70" />
         </div>
-        <div className="skeleton h-1.5 w-full" />
       </div>
 
       <div className="page-grid-2">

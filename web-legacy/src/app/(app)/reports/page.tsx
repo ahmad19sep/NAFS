@@ -41,6 +41,10 @@ export default async function ReportsPage({ searchParams }: Props) {
 
   return (
     <ReportsClient
+      // Remount per period: the client keeps the coach's read, the scrubbed
+      // day and the share card in state, and none of it may leak from one
+      // week or month into another (the read is printed with the report).
+      key={`${period}:${current.start}`}
       report={report}
       initialReview={reviewResult.data ?? null}
       deepModel={deepProvider()}

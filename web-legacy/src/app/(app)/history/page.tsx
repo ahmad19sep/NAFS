@@ -1,16 +1,16 @@
 import { createClient } from '@/lib/supabase/server'
 import { requireUser } from '@/lib/supabase/require-user'
 import HistoryPageClient from './HistoryClient'
-import { todayString } from '@/lib/utils'
+import { todayString, shiftDate } from '@/lib/utils'
 
 export default async function HistoryPage() {
   const supabase = await createClient()
   const user = await requireUser(supabase)
 
   const today = todayString()
-  const thirtyAgo = new Date()
-  thirtyAgo.setDate(thirtyAgo.getDate() - 29)
-  const start = thirtyAgo.toISOString().split('T')[0]
+  // Same 30-day window the charts draw (today and the 29 days before it),
+  // as pure calendar arithmetic so the server's UTC offset cannot shift it.
+  const start = shiftDate(today, -29)
 
   // Pull 6 months of task data so weekly/monthly views have enough range
   const sixMonthsAgo = new Date()

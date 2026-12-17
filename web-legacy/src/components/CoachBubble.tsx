@@ -1,14 +1,14 @@
 'use client'
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import Link from 'next/link'
 import { usePathname } from 'next/navigation'
-import { Sparkles, X, Send, Loader2, ExternalLink, LifeBuoy } from 'lucide-react'
-import { cn } from '@/lib/utils'
-import { useBodyScrollLock } from '@/hooks/useBodyScrollLock'
+import { Sparkles, ArrowUpRight, LifeBuoy, X } from 'lucide-react'
+import Sheet from '@/components/ui/Sheet'
+import { haptic } from '@/components/ui/haptic'
 import { openQuickAdd } from '@/lib/quick-add'
 import ChatPlanButton from '@/components/ChatPlanButton'
-import RichText from '@/components/RichText'
+import { ChatBubble, ChatComposer, TypingIndicator, type ChatMsg } from '@/app/(app)/coach/chat-ui'
 
 /**
  * The coach, reachable from anywhere.
@@ -26,43 +26,64 @@ import RichText from '@/components/RichText'
  * so it can be sent again.
  */
 
-interface Msg { role: 'user' | 'assistant'; content: string }
+const QUICK_PROMPTS = [
+  'What should I fix first?',
+  'Where am I actually improving?',
+  'What did I miss this week?',
+]
 
 export default function CoachBubble() {
   const pathname = usePathname()
   const [open, setOpen] = useState(false)
-  const [messages, setMessages] = useState<Msg[]>([])
+  const [messages, setMessages] = useState<ChatMsg[]>([])
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const listRef = useRef<HTMLDivElement>(null)
-  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const endRef = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement | null>(null)
+  // Messages present when the sheet was opened do not animate in again.
+  const shownCount = useRef(0)
 
-  useBodyScrollLock(open)
+  const close = useCallback(() => setOpen(false), [])
 
-  // Keep the newest message in view.
-  useEffect(() => {
-    if (open) listRef.current?.scrollTo({ top: listRef.current.scrollHeight })
-  }, [messages, open, busy])
-
+  // Keep the newest message in view (the sheet body is the scroller).
   useEffect(() => {
     if (!open) return
-    const t = setTimeout(() => inputRef.current?.focus(), 50)
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false) }
-    document.addEventListener('keydown', onKey)
-    return () => { clearTimeout(t); document.removeEventListener('keydown', onKey) }
+    const raf = requestAnimationFrame(() => {
+      const scroller = endRef.current?.closest('.sheet-body')
+      if (scroller) scroller.scrollTop = scroller.scrollHeight
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [messages, open, busy, error])
+
+  // With a real keyboard, start typing straight away. On touch the field is
+  // left alone so the keyboard does not cover the sheet as it opens.
+  useEffect(() => {
+    if (!open) return
+    shownCount.current = messages.length
+    if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return
+    const t = window.setTimeout(() => inputRef.current?.focus(), 80)
+    return () => window.clearTimeout(t)
+    // Only when the sheet opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
   // Redundant on the Coach page itself.
   if (pathname.startsWith('/coach')) return null
 
-  async function send() {
-    const text = input.trim()
+  // These screens pin an action bar just above the dock; sit above it rather
+  // than on top of its Save / Next button.
+  const raised = pathname === '/log' || pathname === '/health'
+
+  async function send(preset?: string) {
+    const text = (preset ?? input).trim()
     if (!text || busy) return
 
-    const next: Msg[] = [...messages, { role: 'user', content: text }]
+    const previous = messages
+    const next: ChatMsg[] = [...previous, { role: 'user', content: text }]
     setMessages(next)
-    setInput('')
+    // A tapped suggestion must not throw away a draft that is being typed.
+    if (!preset) setInput('')
     setError(null)
     setBusy(true)
 
@@ -79,11 +100,17 @@ export default function CoachBubble() {
         throw new Error(data?.error || 'The coach could not answer right now.')
       }
       setMessages([...next, { role: 'assistant', content: data.reply }])
-    } catch (e: any) {
+      haptic('light')
+    } catch (e: unknown) {
       // Give the message back rather than dropping it.
-      setMessages(messages)
-      setInput(text)
-      setError(e?.message || 'Not sent — check your connection.')
+      setMessages(previous)
+      setInput((current) => current || text)
+      setError(
+        e instanceof TypeError || !(e instanceof Error) || !e.message
+          ? 'Not sent — check your connection.'
+          : e.message,
+      )
+      haptic('error')
     } finally {
       setBusy(false)
     }
@@ -98,7 +125,8 @@ export default function CoachBubble() {
           aria-label="Ask the coach"
           aria-haspopup="dialog"
           onClick={() => setOpen(true)}
-          className="pressable bottom-dock fixed right-4 z-40 flex h-12 w-12 items-center justify-center rounded-full
+          style={raised ? { bottom: 'calc(var(--safe-bottom) + var(--dock-space) + 5.5rem)' } : undefined}
+          className="pressable bottom-dock fixed right-4 z-30 flex h-12 w-12 items-center justify-center rounded-full
                      bg-gradient-to-b from-[#1A6B7E] to-[#0F4C5C] text-white
                      ring-2 ring-background
                      shadow-[0_10px_24px_rgba(15,76,92,0.45)] lg:right-6 lg:h-14 lg:w-14"
@@ -107,123 +135,98 @@ export default function CoachBubble() {
         </button>
       )}
 
-      {/* The sheet. The overlay reserves the dock's space, so the input is
-          never hidden behind it. */}
-      {open && (
-        <div className="modal-overlay items-end sm:items-center"
-          onClick={(e) => { if (e.target === e.currentTarget) setOpen(false) }}>
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Coach"
-            className="modal-sheet flex h-[min(78dvh,640px)] flex-col"
-          >
-            <div className="sheet-handle sm:hidden" aria-hidden />
-
-            {/* Header */}
-            <div className="sheet-header">
-              <div className="flex min-w-0 items-center gap-3">
-                <span className="icon-tile icon-tile-gold" aria-hidden>
-                  <Sparkles size={18} />
-                </span>
-                <div className="min-w-0">
-                  <h2 className="sheet-title truncate">Coach</h2>
-                  <p className="truncate text-xs text-muted-foreground">Answers from your last 30 days</p>
-                </div>
-              </div>
-              <div className="-mr-2.5 flex flex-shrink-0 items-center">
-                <Link href="/coach" prefetch onClick={() => setOpen(false)} aria-label="Open full coach"
-                  className="icon-btn">
-                  <ExternalLink size={18} aria-hidden />
-                </Link>
-                <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="icon-btn">
-                  <X size={20} aria-hidden />
-                </button>
-              </div>
-            </div>
-
-            {/* Messages */}
-            <div ref={listRef} role="log" aria-live="polite"
-              className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain px-4 pb-3 [-webkit-overflow-scrolling:touch]">
-              {messages.length === 0 && !busy && (
-                <div className="flex min-h-full flex-col items-center justify-center py-6 text-center">
-                  <p className="text-base font-semibold text-foreground">Ask anything</p>
-                  <p className="mx-auto mt-1 max-w-[280px] text-[13px] leading-relaxed text-muted-foreground">
-                    Why did I miss Fajr this week? What should I fix first? Where am I actually improving?
-                  </p>
-                  {/* Slipped into something? That is a plan, not a chat — hand it
-                      to the planner, which proposes steps you confirm one by one. */}
-                  <button
-                    type="button"
-                    onClick={() => { setOpen(false); openQuickAdd({ mode: 'plan', planMode: 'overcome' }) }}
-                    className="pressable mt-4 inline-flex min-h-[44px] items-center gap-2 rounded-full border border-gold/30 bg-gold/10
-                               px-4 text-left text-[13px] font-semibold leading-snug text-gold active:bg-gold/20">
-                    <LifeBuoy size={15} className="flex-shrink-0" aria-hidden /> I&apos;ve slipped into something — plan a way out
+      <Sheet
+        open={open}
+        onClose={close}
+        className="h-[min(78dvh,640px)]"
+        title={
+          <span className="flex min-w-0 items-center gap-3">
+            <span className="icon-tile icon-tile-gold" aria-hidden>
+              <Sparkles size={18} />
+            </span>
+            <span className="min-w-0">
+              <span className="block truncate">Coach</span>
+              <span className="block truncate text-xs font-normal tracking-normal text-muted-foreground">
+                Answers from your last 30 days
+              </span>
+            </span>
+          </span>
+        }
+        footer={
+          <ChatComposer
+            value={input}
+            onChange={setInput}
+            onSend={() => send()}
+            busy={busy}
+            inputRef={inputRef}
+            className="flex-1"
+          />
+        }
+      >
+        <div role="log" aria-live="polite" aria-label="Conversation with the coach"
+          className="flex min-h-full flex-col gap-2.5">
+          {messages.length === 0 && !busy ? (
+            <div className="flex flex-1 flex-col items-center justify-center py-4 text-center">
+              <p className="text-base font-semibold text-foreground">Ask anything</p>
+              <p className="mx-auto mt-1 max-w-[280px] text-[13px] leading-relaxed text-muted-foreground">
+                The coach reads your habits, tasks, sleep and goals before it answers.
+              </p>
+              <div className="mt-4 flex w-full flex-col gap-2">
+                {QUICK_PROMPTS.map((q) => (
+                  <button key={q} type="button" onClick={() => send(q)}
+                    className="pressable flex min-h-[48px] w-full items-center rounded-2xl border border-white/10 bg-white/[0.05] px-4 text-left text-[15px] leading-snug text-foreground active:bg-white/10">
+                    {q}
                   </button>
-                </div>
-              )}
-              {messages.map((m, i) => (
-                <div key={i} className={cn('flex', m.role === 'user' ? 'justify-end' : 'justify-start')}>
-                  <div className={cn(
-                    'max-w-[85%] rounded-2xl px-3.5 py-2.5 text-[15px] leading-relaxed [overflow-wrap:anywhere]',
-                    m.role === 'user'
-                      ? 'whitespace-pre-wrap rounded-br-md bg-primary text-white'
-                      : 'rounded-bl-md border border-white/10 bg-white/[0.06] text-foreground',
-                  )}>
-                    {m.role === 'assistant' ? <RichText text={m.content} /> : m.content}
-                  </div>
-                </div>
-              ))}
-              {busy && (
-                <div className="flex justify-start" role="status" aria-label="The coach is replying">
-                  <div className="flex items-center gap-1 rounded-2xl rounded-bl-md border border-white/10 bg-white/[0.06] px-4 py-3.5">
-                    {[0, 1, 2].map((d) => (
-                      <span key={d} className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted-foreground"
-                        style={{ animationDelay: `${d * 160}ms` }} />
-                    ))}
-                  </div>
-                </div>
-              )}
-              {error && <div role="alert" className="notice notice-error">{error}</div>}
-
-              {/* Turn the conversation into tasks and habits, without leaving it.
-                  Inside the scroll area so a long plan can never push the input
-                  off the sheet. */}
-              {messages.length > 0 && (
-                <div className="pt-1">
-                  <ChatPlanButton messages={messages} compact onNavigate={() => setOpen(false)} />
-                </div>
-              )}
-            </div>
-
-            {/* Input */}
-            <div className="flex-shrink-0 border-t border-white/[0.08] px-3 py-2.5">
-              <div className="flex items-end gap-1.5 rounded-2xl border border-white/10 bg-white/5 p-1
-                              transition-colors focus-within:border-gold/50">
-                <textarea
-                  ref={inputRef}
-                  value={input}
-                  onChange={(e) => setInput(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send() }
-                  }}
-                  rows={1}
-                  aria-label="Message the coach"
-                  placeholder="Message the coach…"
-                  enterKeyHint="send"
-                  className="max-h-28 min-h-[44px] flex-1 resize-none bg-transparent px-3 py-2.5 text-base leading-6 text-foreground
-                             outline-none placeholder:text-muted-foreground/70 focus-visible:outline-none"
-                />
-                <button type="button" onClick={send} disabled={!input.trim() || busy} aria-label="Send"
-                  className="pressable flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-xl
-                             bg-gold text-[#0b1a2b] disabled:opacity-40">
-                  {busy ? <Loader2 size={18} className="animate-spin" aria-hidden /> : <Send size={18} aria-hidden />}
-                </button>
+                ))}
               </div>
+              {/* Slipped into something? That is a plan, not a chat — hand it
+                  to the planner, which proposes steps you confirm one by one. */}
+              <button
+                type="button"
+                onClick={() => { close(); openQuickAdd({ mode: 'plan', planMode: 'overcome' }) }}
+                className="pressable mt-3 inline-flex min-h-[44px] items-center gap-2 rounded-full border border-gold/30 bg-gold/10
+                           px-4 text-left text-[13px] font-semibold leading-snug text-gold active:bg-gold/20">
+                <LifeBuoy size={15} className="flex-shrink-0" aria-hidden /> I&apos;ve slipped into something — plan a way out
+              </button>
+              <Link href="/coach?tab=chat" prefetch onClick={close}
+                className="pressable-dim mt-1 inline-flex min-h-[44px] items-center gap-1 px-3 text-[13px] font-medium text-muted-foreground">
+                Open the full coach <ArrowUpRight size={14} aria-hidden />
+              </Link>
             </div>
-          </div>
+          ) : (
+            <div className="-mt-1 flex justify-end">
+              <Link href="/coach?tab=chat" prefetch onClick={close}
+                className="pressable-dim -mr-2 inline-flex min-h-[44px] items-center gap-1 px-2 text-xs font-medium text-muted-foreground">
+                Open the full coach <ArrowUpRight size={14} aria-hidden />
+              </Link>
+            </div>
+          )}
+
+          {messages.map((m, i) => (
+            <ChatBubble key={i} message={m} animate={i >= shownCount.current} />
+          ))}
+          {busy && <TypingIndicator />}
+
+          {error && (
+            <div role="alert" className="notice notice-error items-center py-1.5 pr-1">
+              <span className="min-w-0 flex-1">{error}</span>
+              <button type="button" onClick={() => setError(null)} aria-label="Dismiss" className="icon-btn -my-1 text-red-200">
+                <X size={16} aria-hidden />
+              </button>
+            </div>
+          )}
+
+          {/* Turn the conversation into tasks and habits, without leaving it.
+              Inside the scroll area so a long plan can never push the input
+              off the sheet. */}
+          {messages.length > 0 && (
+            <div className="pt-1">
+              <ChatPlanButton messages={messages} compact onNavigate={close} />
+            </div>
+          )}
+          <div ref={endRef} aria-hidden />
         </div>
-      )}
+      </Sheet>
     </>
   )
 }

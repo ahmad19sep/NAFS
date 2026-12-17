@@ -1,11 +1,12 @@
 'use client'
 
-import { useMemo, useState } from 'react'
-import { ChevronLeft, Camera, Moon, Zap, NotebookText } from 'lucide-react'
-import { cn } from '@/lib/utils'
+import { useCallback, useMemo, useState } from 'react'
+import { Camera, ChevronLeft, ChevronRight, Moon, NotebookText, Search, X, Zap } from 'lucide-react'
+import { cn, getMoodEmoji, scoreColor } from '@/lib/utils'
 import PageHeader from '@/components/ui/PageHeader'
 import EmptyState from '@/components/ui/EmptyState'
-import { formatDate, getMoodEmoji, scoreColor, formatPullDays } from '@/lib/utils'
+import ProgressRing from '@/components/ui/ProgressRing'
+import Sheet from '@/components/ui/Sheet'
 
 interface DailyLog {
   id: string
@@ -32,10 +33,33 @@ type Filter = 'all' | 'photos' | 'high' | 'low'
 
 const FILTERS: { key: Filter; label: string }[] = [
   { key: 'all', label: 'All' },
+  { key: 'high', label: '70% and up' },
+  { key: 'low', label: 'Under 40%' },
   { key: 'photos', label: 'Photos' },
-  { key: 'high', label: 'High score' },
-  { key: 'low', label: 'Low score' },
 ]
+
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December']
+
+/** Older rows can carry nulls; never let one reach toFixed(). */
+function num(v: unknown): number {
+  const n = Number(v ?? 0)
+  return Number.isFinite(n) ? n : 0
+}
+
+/**
+ * Formats a YYYY-MM-DD at local noon, so the day never slips across midnight
+ * in any timezone and the server and the phone print the same text.
+ */
+function dayLabel(date: string, opts: Intl.DateTimeFormatOptions): string {
+  const d = new Date(`${date.slice(0, 10)}T12:00:00`)
+  if (isNaN(d.getTime())) return date
+  return d.toLocaleDateString('en-US', opts)
+}
+
+function monthLabel(key: string): string {
+  const [y, m] = key.split('-').map(Number)
+  return `${MONTHS[(m || 1) - 1] ?? ''} ${y || ''}`.trim()
+}
 
 function getPrayerSummary(prayers: any): string {
   if (!prayers) return '0/5'
@@ -43,68 +67,247 @@ function getPrayerSummary(prayers: any): string {
   return `${done}/5`
 }
 
+function ringColor(score: number): string {
+  if (score >= 80) return '#34d399'
+  if (score >= 60) return '#facc15'
+  if (score >= 40) return '#fb923c'
+  return '#f87171'
+}
+
 export default function LogsClient({ logs }: Props) {
   const [filter, setFilter] = useState<Filter>('all')
-  const [selectedLog, setSelectedLog] = useState<DailyLog | null>(null)
+  const [query, setQuery] = useState('')
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  // Kept after closing so the sheet still has content while it slides away.
+  const [lastSelected, setLastSelected] = useState<DailyLog | null>(null)
 
-  const filtered = useMemo(() => logs.filter((l) => {
-    if (filter === 'photos') return l.photo_urls?.length > 0
-    if (filter === 'high') return l.identity_score >= 70
-    if (filter === 'low') return l.identity_score < 40
-    return true
-  }), [logs, filter])
-
-  if (selectedLog) {
-    const rows: { label: string; value: React.ReactNode; className?: string }[] = [
-      { label: 'Prayers', value: getPrayerSummary(selectedLog.prayers) },
-      { label: 'Dream work', value: `${selectedLog.dream_work_hours}h` },
-      { label: 'Weighted hours', value: selectedLog.weighted_hours_today.toFixed(1), className: 'font-bold text-gold' },
-      {
-        label: 'Screen time', value: `${selectedLog.screen_time_mins}m`,
-        className: selectedLog.screen_time_mins > 120 ? 'text-red-400' : 'text-emerald-400',
-      },
-      { label: 'Mood', value: <>{getMoodEmoji(selectedLog.mood)} {selectedLog.mood}/10</> },
-    ]
-    if (selectedLog.sleep_start && selectedLog.sleep_end) {
-      rows.push({ label: 'Sleep', value: `${selectedLog.sleep_start} → ${selectedLog.sleep_end}` })
+  const summary = useMemo(() => {
+    if (logs.length === 0) return null
+    const scores = logs.map((l) => num(l.identity_score))
+    return {
+      avg: Math.round(scores.reduce((s, n) => s + n, 0) / scores.length),
+      best: Math.max(...scores),
+      reflections: logs.filter((l) => l.reflection_text?.trim()).length,
     }
+  }, [logs])
 
-    return (
-      <div className="page-shell page-stack anim-fade">
-        <header className="page-header">
-          <div className="flex min-w-0 items-center gap-1">
-            <button type="button" onClick={() => setSelectedLog(null)} aria-label="Back to all logs"
-              className="icon-btn -ml-2.5">
-              <ChevronLeft size={22} aria-hidden />
-            </button>
-            <div className="min-w-0">
-              <h1 className="page-title truncate">{formatDate(selectedLog.date)}</h1>
-              <p className="page-subtitle truncate">Daily log</p>
-            </div>
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    return logs.filter((l) => {
+      if (filter === 'photos' && !(l.photo_urls?.length > 0)) return false
+      if (filter === 'high' && num(l.identity_score) < 70) return false
+      if (filter === 'low' && num(l.identity_score) >= 40) return false
+      if (!q) return true
+      return (l.reflection_text ?? '').toLowerCase().includes(q)
+        || dayLabel(l.date, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).toLowerCase().includes(q)
+    })
+  }, [logs, filter, query])
+
+  // Month sections, newest first (the query already orders by date).
+  const groups = useMemo(() => {
+    const out: { key: string; items: DailyLog[] }[] = []
+    for (const log of filtered) {
+      const key = String(log.date).slice(0, 7)
+      const last = out[out.length - 1]
+      if (last && last.key === key) last.items.push(log)
+      else out.push({ key, items: [log] })
+    }
+    return out
+  }, [filtered])
+
+  const selectedIndex = selectedId ? filtered.findIndex((l) => l.id === selectedId) : -1
+  const selected = selectedIndex >= 0 ? filtered[selectedIndex] : null
+  const shown = selected ?? lastSelected
+  const newer = selectedIndex > 0 ? filtered[selectedIndex - 1] : null
+  const older = selectedIndex >= 0 && selectedIndex < filtered.length - 1 ? filtered[selectedIndex + 1] : null
+
+  const open = (log: DailyLog) => { setLastSelected(log); setSelectedId(log.id) }
+  const close = useCallback(() => setSelectedId(null), [])
+  const reset = () => { setFilter('all'); setQuery('') }
+
+  const detailRows: { label: string; value: React.ReactNode; className?: string }[] = shown ? [
+    { label: 'Prayers', value: getPrayerSummary(shown.prayers) },
+    { label: 'Dream work', value: `${num(shown.dream_work_hours)}h` },
+    { label: 'Study', value: `${num(shown.study_hours)}h` },
+    { label: 'Weighted hours', value: num(shown.weighted_hours_today).toFixed(1), className: 'font-bold text-gold' },
+    {
+      label: 'Screen time', value: `${num(shown.screen_time_mins)}m`,
+      className: num(shown.screen_time_mins) > 120 ? 'text-red-400' : 'text-emerald-400',
+    },
+    ...(shown.mood != null
+      ? [{ label: 'Mood', value: <>{getMoodEmoji(num(shown.mood))} {num(shown.mood)}/10</> }]
+      : []),
+    ...(shown.sleep_start && shown.sleep_end
+      ? [{ label: 'Sleep', value: `${shown.sleep_start} → ${shown.sleep_end}` }]
+      : []),
+  ] : []
+
+  return (
+    <div className="page-shell page-stack">
+      <PageHeader
+        title="Past logs"
+        subtitle={logs.length === 0 ? 'Your daily record' : `${logs.length} day${logs.length === 1 ? '' : 's'} recorded`}
+      />
+
+      {summary && (
+        <div className="grid grid-cols-3 gap-2 md:gap-3">
+          <div className="stat-tile">
+            <span className={cn('stat-value', scoreColor(summary.avg))}>{summary.avg}%</span>
+            <span className="stat-label">Average</span>
           </div>
-        </header>
+          <div className="stat-tile">
+            <span className={cn('stat-value', scoreColor(summary.best))}>{summary.best}%</span>
+            <span className="stat-label">Best day</span>
+          </div>
+          <div className="stat-tile">
+            <span className="stat-value">{summary.reflections}</span>
+            <span className="stat-label">Written</span>
+          </div>
+        </div>
+      )}
 
-        <div className="page-grid-2">
-          <div className="flex min-w-0 flex-col gap-4 md:gap-5">
+      {logs.length > 0 && (
+        <div className="flex flex-col gap-3 md:flex-row md:items-center">
+          {/* Search */}
+          <div className="relative md:w-72 md:flex-shrink-0">
+            <Search size={17} className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-muted-foreground" aria-hidden />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search reflections"
+              aria-label="Search reflections and dates"
+              enterKeyHint="search"
+              autoComplete="off"
+              className="log-input pl-10 pr-11 [&::-webkit-search-cancel-button]:hidden"
+            />
+            {query && (
+              <button type="button" onClick={() => setQuery('')} aria-label="Clear search"
+                className="icon-btn absolute right-0.5 top-1/2 -translate-y-1/2">
+                <X size={16} aria-hidden />
+              </button>
+            )}
+          </div>
+
+          {/* Filter */}
+          <div className="scroll-x -mx-4 px-4 md:mx-0 md:px-0" role="group" aria-label="Filter logs">
+            {FILTERS.map(({ key, label }) => (
+              <button
+                key={key}
+                type="button"
+                aria-pressed={filter === key}
+                onClick={() => setFilter(key)}
+                className="chip min-h-[44px] px-4 text-sm"
+              >
+                {key === 'photos' && <Camera size={14} aria-hidden />}
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Log list */}
+      {filtered.length === 0 ? (
+        <EmptyState
+          icon={<NotebookText size={24} />}
+          title={logs.length === 0 ? 'No logs yet' : 'Nothing matches'}
+          description={logs.length === 0
+            ? 'Each day you record shows up here, with its score, reflection and photos.'
+            : 'Try a different word, or clear the filter.'}
+          action={logs.length > 0
+            ? <button type="button" className="btn btn-secondary" onClick={reset}>Show all days</button>
+            : undefined}
+        />
+      ) : (
+        <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-2">
+          {groups.map((group) => (
+            <section key={group.key} className="min-w-0">
+              <div className="section-row">
+                <h2 className="section-header">{monthLabel(group.key)}</h2>
+                <span className="text-xs tabular-nums text-muted-foreground">
+                  {group.items.length} day{group.items.length === 1 ? '' : 's'}
+                </span>
+              </div>
+              <ul className="nafs-card list-group">
+                {group.items.map((log) => {
+                  const score = num(log.identity_score)
+                  const pull = num(log.todays_pull_days)
+                  return (
+                    <li key={log.id}>
+                      <button type="button" onClick={() => open(log)} className="list-row">
+                        <ProgressRing value={score} size={44} strokeWidth={4} color={ringColor(score)}
+                          label={`Identity score ${score}%`}>
+                          <span className="text-[13px] font-bold tabular-nums text-foreground">{score}</span>
+                        </ProgressRing>
+                        <span className="min-w-0 flex-1">
+                          <span className="list-row-title block">
+                            {dayLabel(log.date, { weekday: 'short', month: 'short', day: 'numeric' })}
+                          </span>
+                          <span className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs tabular-nums text-muted-foreground">
+                            <span className="inline-flex items-center gap-1"><Moon size={12} aria-hidden /> {getPrayerSummary(log.prayers)}</span>
+                            <span className="inline-flex items-center gap-1"><Zap size={12} aria-hidden /> {num(log.weighted_hours_today).toFixed(1)} wh</span>
+                            <span className={pull >= 0 ? 'text-emerald-400' : 'text-red-400'}>
+                              {pull >= 0 ? '+' : ''}{pull.toFixed(1)}d
+                            </span>
+                          </span>
+                        </span>
+                        {log.photo_urls?.length > 0 && (
+                          <Camera size={15} className="flex-shrink-0 text-muted-foreground" aria-label="Has photos" />
+                        )}
+                        <ChevronRight size={16} className="flex-shrink-0 text-muted-foreground/70" aria-hidden />
+                      </button>
+                    </li>
+                  )
+                })}
+              </ul>
+            </section>
+          ))}
+        </div>
+      )}
+
+      {/* Day detail */}
+      <Sheet
+        open={selected !== null}
+        onClose={close}
+        title={shown ? dayLabel(shown.date, { weekday: 'long', month: 'long', day: 'numeric' }) : undefined}
+        className="sm:max-w-lg"
+        footer={
+          <>
+            <button type="button" onClick={() => older && open(older)} disabled={!older}
+              className="btn btn-secondary flex-1">
+              <ChevronLeft size={16} aria-hidden /> Earlier
+            </button>
+            <button type="button" onClick={() => newer && open(newer)} disabled={!newer}
+              className="btn btn-secondary flex-1">
+              Later <ChevronRight size={16} aria-hidden />
+            </button>
+          </>
+        }
+      >
+        {shown && (
+          <div className="flex flex-col gap-4">
             <div className="grid grid-cols-2 gap-3">
-              <div className="nafs-card p-4 text-center">
-                <p className={cn('text-3xl font-bold tabular-nums', scoreColor(selectedLog.identity_score))}>
-                  {selectedLog.identity_score}%
+              <div className="surface-inset p-4 text-center">
+                <p className={cn('text-3xl font-bold tabular-nums', scoreColor(num(shown.identity_score)))}>
+                  {num(shown.identity_score)}%
                 </p>
                 <p className="mt-1 text-xs text-muted-foreground">Identity score</p>
               </div>
-              <div className="nafs-card p-4 text-center">
+              <div className="surface-inset p-4 text-center">
                 <p className={cn('text-3xl font-bold tabular-nums',
-                  selectedLog.todays_pull_days >= 0 ? 'text-emerald-400' : 'text-red-400')}>
-                  {selectedLog.todays_pull_days >= 0 ? '+' : ''}{selectedLog.todays_pull_days.toFixed(1)}d
+                  num(shown.todays_pull_days) >= 0 ? 'text-emerald-400' : 'text-red-400')}>
+                  {num(shown.todays_pull_days) >= 0 ? '+' : ''}{num(shown.todays_pull_days).toFixed(1)}d
                 </p>
-                <p className="mt-1 text-xs text-muted-foreground">Days pulled</p>
+                <p className="mt-1 truncate text-xs text-muted-foreground">
+                  {num(shown.todays_pull_days) >= 0 ? 'Days closer' : 'Days further'}
+                </p>
               </div>
             </div>
 
-            <dl className="nafs-card list-group">
-              {rows.map((r) => (
-                <div key={r.label} className="flex min-h-[48px] items-center justify-between gap-3 px-4 py-2.5 text-sm">
+            <dl className="surface-inset divide-y divide-white/[0.06] overflow-hidden">
+              {detailRows.map((r) => (
+                <div key={r.label} className="flex min-h-[46px] items-center justify-between gap-3 px-4 py-2.5 text-sm">
                   <dt className="text-muted-foreground">{r.label}</dt>
                   <dd className={cn('min-w-0 truncate text-right font-medium tabular-nums text-foreground', r.className)}>
                     {r.value}
@@ -112,99 +315,35 @@ export default function LogsClient({ logs }: Props) {
                 </div>
               ))}
             </dl>
-          </div>
 
-          <div className="flex min-w-0 flex-col gap-4 md:gap-5">
-            {selectedLog.photo_urls?.length > 0 && (
+            {shown.reflection_text?.trim() && (
               <section>
-                <div className="section-row"><h2 className="section-header">Photo proof</h2></div>
+                <h3 className="section-header mb-2 px-1">Reflection</h3>
+                <p className="selectable whitespace-pre-wrap break-words text-[15px] leading-relaxed text-foreground">
+                  {shown.reflection_text}
+                </p>
+              </section>
+            )}
+
+            {shown.photo_urls?.length > 0 && (
+              <section>
+                <h3 className="section-header mb-2 px-1">Photo proof</h3>
                 <div className="grid grid-cols-2 gap-2">
-                  {selectedLog.photo_urls.map((url, i) => (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img key={i} src={url} alt={`Proof ${i + 1}`} loading="lazy" decoding="async"
-                      className="aspect-[4/3] w-full rounded-xl border border-white/10 bg-white/5 object-cover" />
+                  {shown.photo_urls.map((url, i) => (
+                    <a key={`${i}-${url}`} href={url} target="_blank" rel="noopener noreferrer"
+                      aria-label={`Open photo ${i + 1} at full size`}
+                      className="pressable block overflow-hidden rounded-xl border border-white/10 bg-white/5">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={url} alt={`Proof ${i + 1}`} loading="lazy" decoding="async"
+                        className="aspect-[4/3] w-full object-cover" />
+                    </a>
                   ))}
                 </div>
               </section>
             )}
-
-            {selectedLog.reflection_text && (
-              <section className="nafs-card p-4">
-                <h2 className="section-header mb-2">Reflection</h2>
-                <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed text-foreground">
-                  {selectedLog.reflection_text}
-                </p>
-              </section>
-            )}
           </div>
-        </div>
-      </div>
-    )
-  }
-
-  return (
-    <div className="page-shell page-stack">
-      <PageHeader title="Past Logs" subtitle={`${logs.length} days recorded`} />
-
-      {/* Filter */}
-      <div className="scroll-x -mx-4 flex gap-2 px-4 md:mx-0 md:px-0" role="group" aria-label="Filter logs">
-        {FILTERS.map(({ key, label }) => (
-          <button
-            key={key}
-            type="button"
-            aria-pressed={filter === key}
-            onClick={() => setFilter(key)}
-            className="chip min-h-[44px] px-4 text-sm"
-          >
-            {key === 'photos' && <Camera size={14} aria-hidden />}
-            {label}
-          </button>
-        ))}
-      </div>
-
-      {/* Log list */}
-      {filtered.length === 0 ? (
-        <EmptyState
-          icon={<NotebookText size={24} />}
-          title={logs.length === 0 ? 'No logs yet' : 'No logs match this filter.'}
-          description={logs.length === 0 ? 'Days you record will be listed here.' : undefined}
-          action={logs.length > 0 && filter !== 'all'
-            ? <button type="button" className="btn btn-secondary" onClick={() => setFilter('all')}>Show all</button>
-            : undefined}
-        />
-      ) : (
-        <div className="page-grid">
-          {filtered.map((log) => (
-            <button
-              key={log.id}
-              type="button"
-              onClick={() => setSelectedLog(log)}
-              className="nafs-card nafs-card-interactive w-full p-4 text-left"
-            >
-              <div className="mb-3 flex items-center justify-between gap-3">
-                <p className="min-w-0 truncate text-[15px] font-semibold text-foreground">{formatDate(log.date)}</p>
-                <div className="flex flex-shrink-0 items-center gap-2">
-                  {log.photo_urls?.length > 0 && (
-                    <Camera size={14} className="text-muted-foreground" aria-label="Has photos" />
-                  )}
-                  <span className={cn('text-base font-bold tabular-nums', scoreColor(log.identity_score))}>
-                    {log.identity_score}%
-                  </span>
-                </div>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums text-muted-foreground">
-                <span className="inline-flex items-center gap-1"><Moon size={12} aria-hidden /> {getPrayerSummary(log.prayers)}</span>
-                <span className="inline-flex items-center gap-1"><Zap size={12} aria-hidden /> {log.weighted_hours_today.toFixed(1)} wh</span>
-                <span className={log.todays_pull_days >= 0 ? 'text-emerald-400' : 'text-red-400'}>
-                  {formatPullDays(log.todays_pull_days)}
-                </span>
-                <span aria-hidden>{getMoodEmoji(log.mood)}</span>
-              </div>
-            </button>
-          ))}
-        </div>
-      )}
+        )}
+      </Sheet>
     </div>
   )
 }

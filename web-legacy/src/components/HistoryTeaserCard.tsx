@@ -2,7 +2,7 @@
 
 import { memo, useMemo } from 'react'
 import Link from 'next/link'
-import { ChevronRight } from 'lucide-react'
+import { BarChart3, ChevronRight } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { DayScore } from '@/lib/history'
 
@@ -14,6 +14,7 @@ interface Props {
   href: string
   /** Override default "avg X% · tap for breakdown" subtitle */
   subtitle?: string
+  /** Leading glyph. Without it a chart icon is shown. */
   emoji?: string
   accent?: Accent
 }
@@ -36,7 +37,7 @@ const ACCENT_ICON: Record<Accent, string> = {
 }
 
 function HistoryTeaserCard({
-  days, title, href, subtitle, emoji = '📊', accent = 'gold',
+  days, title, href, subtitle, emoji, accent = 'gold',
 }: Props) {
   const { avg, best } = useMemo(() => {
     const valid = days.filter((d) => d.max > 0)
@@ -58,7 +59,7 @@ function HistoryTeaserCard({
       <div className="mb-3 flex items-center gap-3">
         <span aria-hidden
           className={cn('flex h-10 w-10 flex-shrink-0 items-center justify-center rounded-xl border text-base', ACCENT_ICON[accent])}>
-          {emoji}
+          {emoji ?? <BarChart3 size={18} />}
         </span>
         <span className="min-w-0 flex-1">
           <span className="list-row-title block font-semibold">{title}</span>

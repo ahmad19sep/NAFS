@@ -1,13 +1,23 @@
 'use client'
 
-import { useState, useRef, useEffect, useMemo } from 'react'
-import { Send, Zap, Mail, Scale, Trash2, MessageCircle, Sparkles, ChevronLeft, ChevronRight, Loader2 } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Zap, Mail, Scale, MessageCircle, Sparkles, ChevronLeft, ChevronRight, ChevronDown,
+  SquarePen, LifeBuoy, X,
+} from 'lucide-react'
 import PageHeader from '@/components/ui/PageHeader'
 import EmptyState from '@/components/ui/EmptyState'
-import { timeAgo } from '@/lib/utils'
+import { toast } from '@/components/ui/Toast'
+import { haptic } from '@/components/ui/haptic'
+import { cn, timeAgo } from '@/lib/utils'
+import { openQuickAdd } from '@/lib/quick-add'
 import RichText from '@/components/RichText'
 import GrowthReviewCard, { type GrowthReview } from '@/components/GrowthReviewCard'
 import ChatPlanButton from '@/components/ChatPlanButton'
+import {
+  ChatBubble, ChatComposer, CopyButton, TypingIndicator,
+  CHAT_MESSAGE_LIMIT, type ChatMsg,
+} from './chat-ui'
 
 interface Report {
   id: string
@@ -26,10 +36,7 @@ interface Letter {
   ai_reply_text: string | null
 }
 
-interface Message {
-  role: 'user' | 'assistant'
-  content: string
-}
+export type CoachTab = 'pull' | 'tribunal' | 'chat' | 'letters'
 
 interface Props {
   userId: string
@@ -40,9 +47,9 @@ interface Props {
   growthReview: GrowthReview | null
   /** Which model the review runs on right now. */
   deepModel: 'gemini' | 'anthropic' | 'cloudflare'
+  /** Tab to open on (from /coach?tab=…). */
+  initialTab?: CoachTab
 }
-
-type TabKey = 'pull' | 'tribunal' | 'chat' | 'letters'
 
 const TABS = [
   { key: 'pull', label: "Today's Pull", icon: Zap },
@@ -58,36 +65,159 @@ const STARTERS = [
   'Give me a plan for tomorrow based on my data',
 ]
 
-export default function CoachClient({ userId, reports, letters, lastConversation, growthReview, deepModel }: Props) {
-  const [activeTab, setActiveTab] = useState<TabKey>('pull')
-  const [messages, setMessages] = useState<Message[]>(
-    lastConversation?.messages ?? []
-  )
+const FOLLOW_UPS = [
+  'What should I fix first?',
+  'Turn that into a plan for tomorrow',
+  'Where am I actually improving?',
+  'Be more direct with me',
+]
+
+const DRAFT_KEY = 'nafs:coach-draft'
+
+// Bottom offset of the pinned composer: above the dock, or above the keyboard
+// when it is open (--kb is the height the keyboard covers).
+const COMPOSER_BOTTOM =
+  'max(calc(var(--safe-bottom) + var(--dock-space) + 0.75rem), calc(var(--kb, 0px) + 0.5rem))'
+// Fills the screen below the header and tabs so the composer rests at the
+// bottom even when the conversation is short.
+const CHAT_MIN_HEIGHT =
+  'calc(100dvh - var(--safe-top) - var(--safe-bottom) - var(--dock-space) - 13rem)'
+
+function cleanMessages(raw: unknown): ChatMsg[] {
+  if (!Array.isArray(raw)) return []
+  return raw.filter((m): m is ChatMsg =>
+    !!m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string')
+}
+
+function prefersReducedMotion(): boolean {
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+export default function CoachClient({
+  userId, reports, letters, lastConversation, growthReview, deepModel, initialTab = 'pull',
+}: Props) {
+  const [activeTab, setActiveTab] = useState<CoachTab>(initialTab)
+  const [messages, setMessages] = useState<ChatMsg[]>(() => cleanMessages(lastConversation?.messages))
   const [input, setInput] = useState('')
   const [sending, setSending] = useState(false)
   const [chatError, setChatError] = useState<string | null>(null)
   const [selectedReport, setSelectedReport] = useState<Report | null>(null)
-  const chatEndRef = useRef<HTMLDivElement>(null)
-  const inputRef = useRef<HTMLInputElement>(null)
+  const [farFromLatest, setFarFromLatest] = useState(false)
 
-  // Keep the newest message (and the composer) in view, also when the chat
-  // tab is opened onto an existing conversation.
-  useEffect(() => {
-    if (activeTab !== 'chat' || messages.length === 0) return
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
-    chatEndRef.current?.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'end' })
-  }, [messages, sending, activeTab])
+  const inputRef = useRef<HTMLTextAreaElement | null>(null)
+  const lastBubbleRef = useRef<HTMLDivElement | null>(null)
+  // Messages that were already there on load do not animate in.
+  const loadedCount = useRef(messages.length)
+  const draftReady = useRef(false)
 
   const pullReports = useMemo(() => reports.filter((r) => r.type === 'pull'), [reports])
   const tribunalReports = useMemo(() => reports.filter((r) => r.type === 'tribunal'), [reports])
   const latestPull = pullReports[0]
   const olderPulls = pullReports.slice(1, 6)
 
-  async function sendMessage() {
-    if (!input.trim() || sending) return
-    const userMessage = input.trim()
-    const newMessages: Message[] = [...messages, { role: 'user', content: userMessage }]
-    setInput('')
+  const tooLong = messages.length + 1 >= CHAT_MESSAGE_LIMIT
+
+  // ---- Tabs ----
+  function selectTab(tab: CoachTab) {
+    if (tab === activeTab) return
+    haptic('light')
+    setActiveTab(tab)
+    // Keep the tab across a refresh without a navigation.
+    try {
+      window.history.replaceState(null, '', tab === 'pull' ? '/coach' : `/coach?tab=${tab}`)
+    } catch {
+      /* history unavailable — the tab still switches */
+    }
+  }
+
+  // ---- Draft: an unsent message survives leaving the page ----
+  useEffect(() => {
+    try {
+      const saved = window.localStorage.getItem(DRAFT_KEY)
+      if (saved) setInput((current) => current || saved)
+    } catch {
+      /* storage blocked */
+    }
+    draftReady.current = true
+  }, [])
+
+  useEffect(() => {
+    if (!draftReady.current) return
+    try {
+      if (input) window.localStorage.setItem(DRAFT_KEY, input)
+      else window.localStorage.removeItem(DRAFT_KEY)
+    } catch {
+      /* storage blocked */
+    }
+  }, [input])
+
+  // ---- Scrolling: the document scrolls, the composer is pinned ----
+  const scrollToLatest = useCallback((smooth: boolean) => {
+    window.scrollTo({
+      top: document.documentElement.scrollHeight,
+      behavior: smooth && !prefersReducedMotion() ? 'smooth' : 'auto',
+    })
+  }, [])
+
+  // Opening the chat lands on the newest message.
+  useEffect(() => {
+    if (activeTab !== 'chat' || messages.length === 0) return
+    const raf = requestAnimationFrame(() => scrollToLatest(false))
+    return () => cancelAnimationFrame(raf)
+    // Only when the tab is entered; new messages are handled below.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeTab])
+
+  // A new message: follow it. A long reply is shown from its first line
+  // rather than its last.
+  const seenCount = useRef(messages.length)
+  useEffect(() => {
+    if (activeTab !== 'chat') { seenCount.current = messages.length; return }
+    if (messages.length === seenCount.current && !sending) return
+    const grew = messages.length > seenCount.current
+    seenCount.current = messages.length
+    const raf = requestAnimationFrame(() => {
+      const last = messages[messages.length - 1]
+      const el = lastBubbleRef.current
+      if (grew && last?.role === 'assistant' && el && el.offsetHeight > window.innerHeight * 0.55) {
+        el.scrollIntoView({ block: 'start', behavior: prefersReducedMotion() ? 'auto' : 'smooth' })
+      } else {
+        scrollToLatest(true)
+      }
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [messages, sending, activeTab, scrollToLatest])
+
+  // Offer a way back down once the newest message is out of view.
+  useEffect(() => {
+    if (activeTab !== 'chat') { setFarFromLatest(false); return }
+    let raf = 0
+    const measure = () => {
+      const doc = document.documentElement
+      setFarFromLatest(doc.scrollHeight - (window.scrollY + window.innerHeight) > 260)
+    }
+    const onScroll = () => {
+      cancelAnimationFrame(raf)
+      raf = requestAnimationFrame(measure)
+    }
+    measure()
+    window.addEventListener('scroll', onScroll, { passive: true })
+    window.addEventListener('resize', onScroll)
+    return () => {
+      cancelAnimationFrame(raf)
+      window.removeEventListener('scroll', onScroll)
+      window.removeEventListener('resize', onScroll)
+    }
+  }, [activeTab, messages.length])
+
+  // ---- Sending ----
+  async function sendMessage(preset?: string) {
+    const userMessage = (preset ?? input).trim()
+    if (!userMessage || sending || tooLong) return
+    const previous = messages
+    const newMessages: ChatMsg[] = [...previous, { role: 'user', content: userMessage }]
+    // A tapped suggestion must not throw away a draft that is being typed.
+    if (!preset) setInput('')
     setChatError(null)
     setSending(true)
     setMessages(newMessages)
@@ -103,21 +233,57 @@ export default function CoachClient({ userId, reports, letters, lastConversation
         throw new Error(data?.error ?? 'The coach could not answer right now.')
       }
       setMessages([...newMessages, { role: 'assistant', content: data.reply }])
+      haptic('light')
     } catch (error: unknown) {
-      setMessages(messages)
-      setInput(userMessage)
-      setChatError(error instanceof Error ? error.message : 'Check your connection and retry.')
+      // Never lose what was typed: the message goes back into the field.
+      setMessages(previous)
+      setInput((current) => current || userMessage)
+      setChatError(
+        error instanceof TypeError
+          ? 'Not sent — check your connection and try again.'
+          : error instanceof Error ? error.message : 'Not sent — check your connection and try again.',
+      )
+      haptic('error')
     } finally {
       setSending(false)
     }
   }
 
+  function startNewChat() {
+    if (sending || messages.length === 0) return
+    const previous = messages
+    setMessages([])
+    setChatError(null)
+    loadedCount.current = 0
+    window.scrollTo({ top: 0, behavior: 'auto' })
+    toast({
+      title: 'New chat started',
+      description: 'Your earlier conversation is still saved.',
+      action: {
+        label: 'Undo',
+        onClick: () => {
+          loadedCount.current = previous.length
+          setMessages(previous)
+        },
+      },
+    })
+  }
+
+  const showFollowUps = messages.length > 0 && !sending && !input.trim() && !tooLong
+    && messages[messages.length - 1]?.role === 'assistant'
+
   return (
     <div className="page-shell page-stack">
-      <PageHeader title="AI Coach" subtitle="Your data. Your verdict." />
-
-      {/* Growth review — improving, lacking, the pattern, three rules, one question */}
-      <GrowthReviewCard initial={growthReview} deepModel={deepModel} />
+      <PageHeader
+        title="Coach"
+        subtitle="Your data. Your verdict."
+        actions={activeTab === 'chat' && messages.length > 0 ? (
+          <button type="button" onClick={startNewChat} disabled={sending}
+            aria-label="Start a new chat" className="icon-btn icon-btn-solid">
+            <SquarePen size={18} aria-hidden />
+          </button>
+        ) : undefined}
+      />
 
       {/* Tabs */}
       <div className="segmented" role="tablist" aria-label="Coach sections">
@@ -129,7 +295,7 @@ export default function CoachClient({ userId, reports, letters, lastConversation
             id={`coach-tab-${key}`}
             aria-selected={activeTab === key}
             aria-controls="coach-panel"
-            onClick={() => setActiveTab(key)}
+            onClick={() => selectTab(key)}
             className="segmented-item min-h-[48px] min-w-0 flex-col gap-1 px-1 text-[11px] md:min-h-[44px] md:flex-row md:gap-2 md:text-[13px]"
           >
             <Icon size={16} aria-hidden className={activeTab === key ? 'text-gold' : undefined} />
@@ -141,45 +307,56 @@ export default function CoachClient({ userId, reports, letters, lastConversation
 
       <div id="coach-panel" role="tabpanel" aria-labelledby={`coach-tab-${activeTab}`} className="min-w-0">
 
-        {/* Today's Pull */}
-        {activeTab === 'pull' && (
-          <div className="space-y-4 md:space-y-5">
-            {latestPull ? (
-              <article className="nafs-card-gold p-5">
-                <div className="mb-3 flex items-center justify-between gap-3">
-                  <h2 className="flex min-w-0 items-center gap-2 text-sm font-semibold text-gold">
-                    <Zap size={16} aria-hidden className="flex-shrink-0" />
-                    <span className="truncate">Today&apos;s verdict</span>
-                  </h2>
-                  <span className="flex-shrink-0 text-xs text-muted-foreground">{timeAgo(latestPull.generated_at)}</span>
-                </div>
-                <div className="max-w-prose whitespace-pre-wrap text-[15px] leading-relaxed text-foreground [overflow-wrap:anywhere]">
-                  {latestPull.content_md}
-                </div>
-              </article>
-            ) : (
-              <EmptyState
-                icon={<Zap size={24} />}
-                title="No verdict yet today"
-                description="Log your day to get your Today's Pull verdict."
-              />
-            )}
+        {/* Today's Pull. Kept mounted (only hidden) so a growth review that is
+            being written is not lost by looking at another tab. */}
+        <div className={cn('space-y-4 md:space-y-5', activeTab !== 'pull' && 'hidden')}>
+          {/* Growth review — improving, lacking, the pattern, three rules, one question */}
+          <GrowthReviewCard initial={growthReview} deepModel={deepModel} className="" />
 
-            {olderPulls.length > 0 && (
-              <section>
-                <div className="section-row"><h2 className="section-header">Earlier</h2></div>
-                <div className="page-grid-2">
-                  {olderPulls.map((r) => (
-                    <article key={r.id} className="nafs-card p-4">
-                      <p className="mb-1.5 text-xs text-muted-foreground">{timeAgo(r.generated_at)}</p>
-                      <p className="line-clamp-3 text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{r.content_md}</p>
-                    </article>
-                  ))}
-                </div>
-              </section>
-            )}
-          </div>
-        )}
+          {latestPull ? (
+            <article className="nafs-card-gold p-5">
+              <div className="mb-3 flex items-center justify-between gap-3">
+                <h2 className="flex min-w-0 items-center gap-2 text-sm font-semibold text-gold">
+                  <Zap size={16} aria-hidden className="flex-shrink-0" />
+                  <span className="truncate">Today&apos;s verdict</span>
+                </h2>
+                <span className="flex-shrink-0 text-xs text-muted-foreground" suppressHydrationWarning>
+                  {timeAgo(latestPull.generated_at)}
+                </span>
+              </div>
+              <div className="selectable max-w-prose text-[15px] leading-relaxed text-foreground">
+                <RichText text={latestPull.content_md} />
+              </div>
+              <div className="-mb-2 mt-2 flex flex-wrap items-center gap-x-2">
+                <CopyButton text={latestPull.content_md} className="-ml-2" />
+                <button type="button" onClick={() => selectTab('chat')}
+                  className="pressable-dim inline-flex min-h-[44px] items-center gap-1.5 rounded-lg px-2 text-xs font-semibold text-gold">
+                  <MessageCircle size={14} aria-hidden /> Ask about this
+                </button>
+              </div>
+            </article>
+          ) : (
+            <EmptyState
+              icon={<Zap size={24} />}
+              title="No verdict yet today"
+              description="Log your day to get your Today's Pull verdict."
+            />
+          )}
+
+          {olderPulls.length > 0 && (
+            <section>
+              <div className="section-row"><h2 className="section-header">Earlier</h2></div>
+              <div className="page-grid-2">
+                {olderPulls.map((r) => (
+                  <article key={r.id} className="nafs-card p-4">
+                    <p className="mb-1.5 text-xs text-muted-foreground" suppressHydrationWarning>{timeAgo(r.generated_at)}</p>
+                    <p className="line-clamp-3 text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">{r.content_md}</p>
+                  </article>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
 
         {/* Tribunal */}
         {activeTab === 'tribunal' && (
@@ -199,11 +376,12 @@ export default function CoachClient({ userId, reports, letters, lastConversation
                       <Scale size={16} aria-hidden className="flex-shrink-0" />
                       <span className="truncate">Weekly Tribunal</span>
                     </h2>
-                    <span className="flex-shrink-0 text-xs text-muted-foreground">{timeAgo(selectedReport.generated_at)}</span>
+                    <span className="flex-shrink-0 text-xs text-muted-foreground" suppressHydrationWarning>{timeAgo(selectedReport.generated_at)}</span>
                   </div>
-                  <div className="max-w-prose whitespace-pre-wrap text-[15px] leading-relaxed text-foreground [overflow-wrap:anywhere]">
-                    {selectedReport.content_md}
+                  <div className="selectable max-w-prose text-[15px] leading-relaxed text-foreground">
+                    <RichText text={selectedReport.content_md} />
                   </div>
+                  <CopyButton text={selectedReport.content_md} className="-mb-2 -ml-2 mt-2" />
                 </article>
               </div>
             ) : tribunalReports.length === 0 ? (
@@ -226,13 +404,13 @@ export default function CoachClient({ userId, reports, letters, lastConversation
                         <Scale size={16} aria-hidden className="flex-shrink-0" />
                         <span className="truncate">Weekly Tribunal</span>
                       </span>
-                      <span className="flex flex-shrink-0 items-center gap-1 text-xs text-muted-foreground">
+                      <span className="flex flex-shrink-0 items-center gap-1 text-xs text-muted-foreground" suppressHydrationWarning>
                         {timeAgo(r.generated_at)}
                         <ChevronRight size={14} aria-hidden />
                       </span>
                     </div>
                     <p className="line-clamp-4 text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
-                      {r.content_md.slice(0, 250)}…
+                      {r.content_md.length > 250 ? `${r.content_md.slice(0, 250)}…` : r.content_md}
                     </p>
                   </button>
                 ))}
@@ -241,114 +419,123 @@ export default function CoachClient({ userId, reports, letters, lastConversation
           </div>
         )}
 
-        {/* Ask NAFS Chat — the page scrolls; the composer stays pinned
-            just above the dock. */}
+        {/* Ask NAFS — the page scrolls like a message thread; the composer
+            stays pinned above the dock, or above the keyboard while typing. */}
         {activeTab === 'chat' && (
-          <div className="mx-auto flex w-full max-w-2xl flex-col">
-            <div className="space-y-3 pb-3" role="log" aria-live="polite">
-              {messages.length === 0 && (
-                <div className="py-4 text-center">
+          <div className="mx-auto flex w-full max-w-2xl flex-col" style={{ minHeight: CHAT_MIN_HEIGHT }}>
+            <div
+              role="log"
+              aria-live="polite"
+              aria-label="Conversation with the coach"
+              className={cn('flex flex-1 flex-col gap-3 pb-4', messages.length === 0 && 'justify-center')}
+            >
+              {messages.length === 0 && !sending && (
+                <div className="anim-fade py-2 text-center">
                   <div className="icon-tile icon-tile-gold mx-auto h-14 w-14 rounded-2xl" aria-hidden>
                     <Sparkles size={24} />
                   </div>
-                  <p className="mt-3 text-base font-semibold text-foreground">Ask your coach anything</p>
+                  <h2 className="mt-3 text-lg font-semibold text-foreground">Ask your coach anything</h2>
                   <p className="mx-auto mt-1 max-w-sm text-sm leading-relaxed text-muted-foreground">
                     It answers from your real habits, tasks, health and goals — not generic advice.
                   </p>
-                  <div className="mt-4 grid grid-cols-1 gap-2 md:grid-cols-2">
+                  <div className="mt-5 grid grid-cols-1 gap-2 text-left md:grid-cols-2">
                     {STARTERS.map((q) => (
                       <button
                         key={q}
                         type="button"
-                        onClick={() => { setInput(q); inputRef.current?.focus() }}
-                        className="pressable flex min-h-[48px] w-full items-center rounded-xl border border-white/10 bg-white/5
-                                   px-4 py-2.5 text-left text-sm leading-snug text-foreground active:bg-white/10"
+                        onClick={() => sendMessage(q)}
+                        className="pressable flex min-h-[52px] w-full items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.05] px-4 py-2.5 text-left text-[15px] leading-snug text-foreground active:bg-white/10"
                       >
-                        {q}
+                        <span className="min-w-0">{q}</span>
+                        <ChevronRight size={16} aria-hidden className="flex-shrink-0 text-muted-foreground" />
                       </button>
                     ))}
                   </div>
-                </div>
-              )}
-
-              {messages.length > 0 && (
-                <div className="flex justify-end">
-                  <button type="button" disabled={sending} onClick={() => { setMessages([]); setChatError(null) }}
-                    className="btn btn-ghost btn-sm -mr-2 active:text-red-300">
-                    <Trash2 size={14} aria-hidden /> Clear chat
+                  {/* Slipped into something? That is a plan, not a chat. */}
+                  <button
+                    type="button"
+                    onClick={() => openQuickAdd({ mode: 'plan', planMode: 'overcome' })}
+                    className="pressable-dim mx-auto mt-3 inline-flex min-h-[44px] items-center gap-2 px-3 text-[13px] font-semibold text-gold"
+                  >
+                    <LifeBuoy size={15} aria-hidden className="flex-shrink-0" />
+                    I&apos;ve slipped into something — plan a way out
                   </button>
                 </div>
               )}
 
               {messages.map((m, i) => (
-                <div key={i} className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}>
-                  <div className={`max-w-[85%] rounded-2xl px-4 py-3 text-[15px] leading-relaxed [overflow-wrap:anywhere]
-                    ${m.role === 'user'
-                      ? 'whitespace-pre-wrap rounded-br-md bg-primary text-white'
-                      : 'rounded-bl-md border border-white/10 bg-white/[0.07] text-foreground'}`}>
-                    {m.role === 'assistant' ? <RichText text={m.content} /> : m.content}
-                  </div>
+                <div key={i} className="scroll-mt-[calc(var(--safe-top)+1rem)]"
+                  ref={i === messages.length - 1 ? lastBubbleRef : undefined}>
+                  <ChatBubble message={m} avatar animate={i >= loadedCount.current} />
                 </div>
               ))}
 
-              {sending && (
-                <div className="flex justify-start" role="status" aria-label="The coach is replying">
-                  <div className="flex items-center gap-1 rounded-2xl rounded-bl-md border border-white/10 bg-white/[0.07] px-4 py-4">
-                    {[0, 1, 2].map((i) => (
-                      <span key={i} className="h-1.5 w-1.5 animate-pulse rounded-full bg-muted-foreground"
-                        style={{ animationDelay: `${i * 160}ms` }} />
-                    ))}
-                  </div>
-                </div>
-              )}
+              {sending && <TypingIndicator avatar />}
 
               {/* Turn what was just discussed into tasks and habits, in place */}
               {messages.length > 0 && (
-                <div className="pt-1">
+                <div className="pt-2">
                   <ChatPlanButton messages={messages} />
                 </div>
               )}
             </div>
 
-            {/* Composer: solid, pinned above the dock while the page scrolls */}
-            <div className="bottom-dock sticky z-20 -mx-4 border-t border-white/[0.08] bg-background px-4 pb-2 pt-3 md:-mx-0 md:rounded-2xl md:border md:px-3 md:pb-3">
-              {chatError && (
-                <div role="alert" className="notice notice-gold mb-2 text-amber-200">{chatError}</div>
-              )}
-              <div className="flex gap-2">
-                <input
-                  ref={inputRef}
-                  type="text"
-                  value={input}
-                  disabled={sending}
-                  maxLength={4000}
-                  onChange={(e) => setInput(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) sendMessage() }}
-                  placeholder="Ask about your data…"
-                  aria-label="Ask about your data"
-                  enterKeyHint="send"
-                  autoComplete="off"
-                  className="log-input min-w-0 flex-1"
-                />
+            {/* Composer */}
+            <div
+              className="sticky z-20 -mx-4 border-t border-white/[0.08] bg-background px-4 pb-2 pt-2.5 md:mx-0 md:rounded-[28px] md:border md:p-2"
+              style={{ bottom: COMPOSER_BOTTOM }}
+            >
+              {farFromLatest && messages.length > 0 && (
                 <button
                   type="button"
-                  onClick={sendMessage}
-                  disabled={!input.trim() || sending}
-                  aria-label="Send"
-                  className="btn btn-gold h-12 w-12 flex-shrink-0 px-0"
+                  onClick={() => scrollToLatest(true)}
+                  aria-label="Scroll to the latest message"
+                  className="anim-pop absolute -top-14 right-4 flex h-11 w-11 items-center justify-center rounded-full border border-white/[0.14] bg-[hsl(var(--popover))] text-foreground shadow-[0_8px_22px_rgba(0,0,0,0.45)] transition-transform duration-150 active:scale-90 md:right-2"
                 >
-                  {sending ? <Loader2 size={18} className="animate-spin" aria-hidden /> : <Send size={18} aria-hidden />}
+                  <ChevronDown size={20} aria-hidden />
                 </button>
-              </div>
+              )}
+
+              {chatError && (
+                <div role="alert" className="notice notice-error mb-2 items-center py-1.5 pr-1">
+                  <span className="min-w-0 flex-1">{chatError}</span>
+                  <button type="button" onClick={() => setChatError(null)} aria-label="Dismiss"
+                    className="icon-btn -my-1 text-red-200">
+                    <X size={16} aria-hidden />
+                  </button>
+                </div>
+              )}
+
+              {tooLong && (
+                <div className="notice notice-gold mb-2 flex-col" role="status">
+                  <p>This conversation has reached its length limit. Start a new chat to keep going — this one stays saved.</p>
+                  <button type="button" onClick={startNewChat} className="btn btn-sm btn-secondary">
+                    <SquarePen size={14} aria-hidden /> New chat
+                  </button>
+                </div>
+              )}
+
+              {showFollowUps && (
+                <div className="scroll-x -mx-4 mb-2 px-4 md:mx-0 md:px-1" aria-label="Suggested follow-ups">
+                  {FOLLOW_UPS.map((q) => (
+                    <button key={q} type="button" onClick={() => sendMessage(q)} className="chip min-h-[40px]">
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <ChatComposer
+                value={input}
+                onChange={setInput}
+                onSend={() => sendMessage()}
+                busy={sending}
+                disabled={tooLong}
+                inputRef={inputRef}
+                placeholder="Ask about your data…"
+                label="Ask the coach about your data"
+              />
             </div>
-            {/* The scroll margin matches the page's dock clearance, so scrolling
-                here leaves the composer in its natural place instead of
-                letting it ride up over the newest message. */}
-            <div
-              ref={chatEndRef}
-              aria-hidden
-              style={{ scrollMarginBottom: 'calc(var(--safe-bottom) + var(--dock-space) + 1.5rem)' }}
-            />
           </div>
         )}
 
@@ -369,9 +556,9 @@ export default function CoachClient({ userId, reports, letters, lastConversation
                       <Mail size={16} aria-hidden className="flex-shrink-0" />
                       <span className="truncate">Letter from the past</span>
                     </h2>
-                    <p className="flex-shrink-0 text-xs text-muted-foreground">{timeAgo(letter.written_at)}</p>
+                    <p className="flex-shrink-0 text-xs text-muted-foreground" suppressHydrationWarning>{timeAgo(letter.written_at)}</p>
                   </div>
-                  <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-foreground [overflow-wrap:anywhere]">
+                  <p className="selectable whitespace-pre-wrap text-[15px] leading-relaxed text-foreground [overflow-wrap:anywhere]">
                     {letter.content}
                   </p>
                   {letter.ai_reply_text && (
@@ -380,7 +567,7 @@ export default function CoachClient({ userId, reports, letters, lastConversation
                         <Sparkles size={13} aria-hidden className="flex-shrink-0" />
                         NAFS reply — based on your current data
                       </p>
-                      <p className="text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
+                      <p className="selectable text-sm leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
                         {letter.ai_reply_text}
                       </p>
                     </div>

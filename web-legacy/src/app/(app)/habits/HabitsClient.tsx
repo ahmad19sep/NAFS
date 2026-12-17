@@ -3,8 +3,8 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import {
-  Plus, MoreVertical, Bell, X, Pencil, Pause, Play, Trash2, BarChart3, Check, Minus, Sparkles, RefreshCw,
-  Flame, Clock, CheckCircle2, Hash, Timer, BookOpen, Repeat, Trophy,
+  Plus, MoreHorizontal, Bell, X, Pencil, Pause, Play, Trash2, BarChart3, Check, Minus, Sparkles, RefreshCw,
+  Flame, Clock, CheckCircle2, Hash, Timer, BookOpen, Repeat, Trophy, ArrowUpDown, RotateCcw, Quote,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import type { Habit, HabitLog, HabitType, ScheduleKind, Weekday } from '@/types'
@@ -12,34 +12,21 @@ import HistoryTeaserCard from '@/components/HistoryTeaserCard'
 import PageHeader from '@/components/ui/PageHeader'
 import EmptyState from '@/components/ui/EmptyState'
 import Sheet from '@/components/ui/Sheet'
+import SwipeRow, { type SwipeAction } from '@/components/ui/SwipeRow'
+import ProgressRing from '@/components/ui/ProgressRing'
+import { celebrate } from '@/components/ui/Celebration'
+import { useToast } from '@/components/ui/Toast'
+import { haptic } from '@/components/ui/haptic'
 import { computeHabitsHistory } from '@/lib/history'
-import { currentStreak } from '@/lib/streak'
+import { currentStreak, isComplete, isScheduledOn } from '@/lib/streak'
+import { usePersistentState } from './_lib/usePersistentState'
+import { useUndoableDelete } from './_lib/useUndoableDelete'
+import { daysBetween, formatDay, mondayOf, shiftDate, weekdayIndex, WEEKDAY_INITIALS } from './_lib/dates'
 
 // ---------- helpers ----------
 const WEEKDAY_CODES: Weekday[] = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun']
 const WEEKDAY_LABEL: Record<Weekday, string> = {
   mon: 'Mon', tue: 'Tue', wed: 'Wed', thu: 'Thu', fri: 'Fri', sat: 'Sat', sun: 'Sun',
-}
-
-function todayWeekday(): Weekday {
-  const codes: Weekday[] = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat']
-  return codes[new Date().getDay()]
-}
-
-function isScheduledToday(habit: Habit): boolean {
-  if (habit.is_paused) return false
-  if (habit.schedule_kind === 'weekdays') {
-    return (habit.schedule_days ?? []).includes(todayWeekday())
-  }
-  return true  // daily + per_week always show today
-}
-
-function isCompletedToday(habit: Habit, log?: HabitLog): boolean {
-  if (!log) return false
-  if (!log.completed) return false
-  if (habit.type === 'counter') return log.value >= habit.target_value
-  if (habit.type === 'duration') return log.duration_mins >= habit.time_target_mins
-  return true
 }
 
 function formatSchedule(habit: Habit): string {
@@ -70,6 +57,53 @@ const TYPE_META: Record<HabitType, { icon: typeof Check; label: string; hint: st
 type LogPayload = Partial<{
   completed: boolean; value: number; duration_mins: number; notes: string | null; subject_delta: number
 }>
+
+// ---------- day history ----------
+type DayState = 'done' | 'missed' | 'pending' | 'off' | 'future'
+interface DayCell { date: string; state: DayState }
+
+/** What happened with this habit on one calendar day. */
+function dayState(habit: Habit, log: HabitLog | undefined, date: string, today: string): DayState {
+  if (date > today) return 'future'
+  if (isComplete(habit, log)) return 'done'
+  if (date < (habit.created_at ?? '').slice(0, 10)) return 'off'
+  if (date === today) return isScheduledOn(habit, date) ? 'pending' : 'off'
+  // Pausing is about now; it must not rewrite what earlier days looked like.
+  if (!isScheduledOn(habit.is_paused ? { ...habit, is_paused: false } : habit, date)) return 'off'
+  // An "X times a week" habit has no single day it was due on.
+  return habit.schedule_kind === 'per_week' ? 'off' : 'missed'
+}
+
+function buildCells(
+  habit: Habit, byDate: Map<string, HabitLog>, from: string, count: number, today: string,
+): DayCell[] {
+  return Array.from({ length: count }, (_, i) => {
+    const date = shiftDate(from, i)
+    return { date, state: dayState(habit, byDate.get(date), date, today) }
+  })
+}
+
+function indexLogs(logs: HabitLog[], todayLog: HabitLog | undefined, today: string): Map<string, HabitLog> {
+  const m = new Map<string, HabitLog>()
+  for (const l of logs) m.set(l.date, l)
+  if (todayLog) m.set(today, todayLog)
+  return m
+}
+
+const DAY_BAR: Record<DayState, string> = {
+  done: 'w-full bg-emerald-400',
+  missed: 'w-full bg-white/20',
+  pending: 'w-full bg-gold/15 ring-1 ring-inset ring-gold/60',
+  off: 'w-1.5 bg-white/15',
+  future: 'w-full opacity-0',
+}
+const HEAT_CELL: Record<DayState, string> = {
+  done: 'bg-emerald-400',
+  missed: 'bg-white/[0.14]',
+  pending: 'bg-gold/15 ring-1 ring-inset ring-gold/60',
+  off: 'bg-white/[0.04]',
+  future: 'opacity-0',
+}
 
 // ---------- props ----------
 interface Props {
@@ -130,38 +164,70 @@ const EMPTY_LOGS: HabitLog[] = []
 /** How long an optimistic value may outlive its request while the server data catches up. */
 const SETTLE_MS = 4000
 
+const FILTERS = ['all', 'todo', 'done', 'off'] as const
+type Filter = typeof FILTERS[number]
+const FILTER_LABEL: Record<Filter, string> = { all: 'All', todo: 'To do', done: 'Done', off: 'Not today' }
+const FILTER_EMPTY: Record<Filter, string> = {
+  all: 'No habits yet',
+  todo: 'Nothing left to do today',
+  done: 'Nothing done yet today',
+  off: 'Every habit is on today',
+}
+
+const SORTS = ['manual', 'streak', 'name'] as const
+type Sort = typeof SORTS[number]
+const SORT_LABEL: Record<Sort, string> = { manual: 'My order', streak: 'Streak', name: 'A to Z' }
+
+interface Row {
+  habit: Habit
+  log: HabitLog | undefined
+  logs: HabitLog[]
+  scheduled: boolean
+  done: boolean
+  streak: number
+}
+
+function without<T>(rec: Record<string, T>, key: string): Record<string, T> {
+  if (!(key in rec)) return rec
+  const next = { ...rec }
+  delete next[key]
+  return next
+}
+
 // ============================================================
 // MAIN
 // ============================================================
 export default function HabitsClient({ userId, habits, logs, today }: Props) {
   const router = useRouter()
+  const toast = useToast()
   const [, startTransition] = useTransition()
   const [formOpen, setFormOpen] = useState<FormState | null>(null)
-  const [menuOpenId, setMenuOpenId] = useState<string | null>(null)
-  const [actionError, setActionError] = useState<string | null>(null)
+  const [detailId, setDetailId] = useState<string | null>(null)
+  const [detailOpen, setDetailOpen] = useState(false)
+  const [filter, setFilter] = usePersistentState<Filter>('nafs:habits:filter', 'all', FILTERS)
+  const [sort, setSort] = usePersistentState<Sort>('nafs:habits:sort', 'manual', SORTS)
 
   const refresh = useCallback(() => {
     startTransition(() => router.refresh())
   }, [router])
 
-  const history = useMemo(() => computeHabitsHistory(habits, logs, today), [habits, logs, today])
+  const { hidden: deleted, remove } = useUndoableDelete(refresh)
 
-  useEffect(() => {
-    function close() { setMenuOpenId(null) }
-    window.addEventListener('click', close)
-    return () => window.removeEventListener('click', close)
-  }, [])
+  const history = useMemo(() => computeHabitsHistory(habits, logs, today), [habits, logs, today])
 
   // ---- optimistic layer ----
   // The server stays the source of truth: these only cover the gap between a
   // tap and the refreshed props arriving, and are dropped if the request fails.
   const [logPatch, setLogPatch] = useState<Record<string, Partial<HabitLog>>>({})
   const [pausePatch, setPausePatch] = useState<Record<string, boolean>>({})
-  const [hidden, setHidden] = useState<Set<string>>(new Set())
   const logInFlight = useRef<Map<string, number>>(new Map())
+  const pauseInFlight = useRef<Map<string, number>>(new Map())
+  const pauseChain = useRef<Map<string, Promise<void>>>(new Map())
   const busy = useRef<Set<string>>(new Set())
 
   const settledAt = useRef<Map<string, number>>(new Map())
+  /** The day confetti last fired for, so re-ticking a habit does not repeat it. */
+  const celebratedOn = useRef<string | null>(null)
   const latest = useRef({ habits, logs, today })
 
   // Drops patches the server has caught up with. Refreshes are queued, so one
@@ -194,18 +260,10 @@ export default function HabitsClient({ userId, habits, logs, today }: Props) {
       const next: Record<string, boolean> = {}
       for (const id of keys) {
         const s = cur.habits.find((h) => h.id === id)
-        if (busy.current.has(id) || (s !== undefined && s.is_paused !== prev[id] && recent(id))) next[id] = prev[id]
+        const flying = (pauseInFlight.current.get(id) ?? 0) > 0
+        if (flying || (s !== undefined && s.is_paused !== prev[id] && recent(id))) next[id] = prev[id]
       }
       return Object.keys(next).length === keys.length ? prev : next
-    })
-    setHidden((prev) => {
-      if (prev.size === 0) return prev
-      const next = new Set<string>()
-      prev.forEach((id) => {
-        const present = cur.habits.some((h) => h.id === id && h.is_active)
-        if (busy.current.has(id) || (present && recent(id))) next.add(id)
-      })
-      return next.size === prev.size ? prev : next
     })
   }, [])
 
@@ -246,25 +304,87 @@ export default function HabitsClient({ userId, habits, logs, today }: Props) {
   }, [logs])
 
   const visible = useMemo(() => habits
-    .filter((h) => h.is_active && !hidden.has(h.id))
+    .filter((h) => h.is_active && !deleted.has(h.id))
     .map((h) => {
       const p = pausePatch[h.id]
       return p !== undefined && p !== h.is_paused ? { ...h, is_paused: p } : h
-    }), [habits, hidden, pausePatch])
+    }), [habits, deleted, pausePatch])
 
-  const scheduled = visible.filter((h) => isScheduledToday(h))
-  const doneToday = scheduled.filter((h) => isCompletedToday(h, todayLogById.get(h.id))).length
-  const pct = scheduled.length > 0 ? Math.round((doneToday / scheduled.length) * 100) : 0
-  const allDone = pct >= 100 && scheduled.length > 0
-  const longestStreak = visible.reduce((m, h) => Math.max(m, h.longest_streak ?? 0), 0)
+  // One row per habit, with today's optimistic log folded into the streak so
+  // the number moves the moment something is ticked. Streaks are computed from
+  // the logs rather than read from habits.current_streak: that column is only
+  // recalculated when something is logged, so after a missed day it keeps
+  // showing the old streak until the next log silently corrects it.
+  const rows: Row[] = useMemo(() => visible.map((h) => {
+    const log = todayLogById.get(h.id)
+    const base = logsByHabit.get(h.id) ?? EMPTY_LOGS
+    const merged = log ? [...base.filter((l) => l.date !== today), log] : base
+    return {
+      habit: h,
+      log,
+      logs: base,
+      scheduled: isScheduledOn(h, today),
+      done: isComplete(h, log),
+      streak: currentStreak(h, merged, today),
+    }
+  }), [visible, todayLogById, logsByHabit, today])
+
+  const scheduledRows = rows.filter((r) => r.scheduled)
+  const doneToday = scheduledRows.filter((r) => r.done).length
+  const remaining = scheduledRows.length - doneToday
+  const pct = scheduledRows.length > 0 ? Math.round((doneToday / scheduledRows.length) * 100) : 0
+  const allDone = scheduledRows.length > 0 && remaining === 0
+  const bestStreak = rows.reduce((m, r) => Math.max(m, r.streak), 0)
+  const longestStreak = rows.reduce((m, r) => Math.max(m, r.habit.longest_streak ?? 0, r.streak), 0)
+
+  const counts: Record<Filter, number> = {
+    all: rows.length,
+    todo: remaining,
+    done: doneToday,
+    off: rows.length - scheduledRows.length,
+  }
+
+  const shown = useMemo(() => {
+    const list = rows.filter((r) =>
+      filter === 'todo' ? r.scheduled && !r.done
+        : filter === 'done' ? r.scheduled && r.done
+        : filter === 'off' ? !r.scheduled
+        : true)
+    if (sort === 'streak') return [...list].sort((a, b) => b.streak - a.streak)
+    if (sort === 'name') return [...list].sort((a, b) => a.habit.name.localeCompare(b.habit.name))
+    return list
+  }, [rows, filter, sort])
+
+  // Handlers read the current view through a ref so they can stay stable
+  // (the cards are memoised).
+  const view = useRef({ rows })
+  useEffect(() => { view.current = { rows } })
 
   const logHabit = useCallback(async (habitId: string, payload: LogPayload) => {
-    setActionError(null)
     // Subject progress also moves the habit's position on the server, so it
     // waits for the real data rather than guessing.
     const optimistic = payload.subject_delta === undefined
     const flights = logInFlight.current
     flights.set(habitId, (flights.get(habitId) ?? 0) + 1)
+
+    const row = view.current.rows.find((r) => r.habit.id === habitId)
+    if (row) {
+      const willBeDone = optimistic
+        ? isComplete(row.habit, {
+            date: today,
+            completed: payload.completed ?? row.log?.completed,
+            value: payload.value ?? row.log?.value,
+            duration_mins: payload.duration_mins ?? row.log?.duration_mins,
+          })
+        : !!payload.completed
+      // Ticking off the last habit of the day is the one moment worth confetti.
+      const othersLeft = view.current.rows.some((r) => r.scheduled && !r.done && r.habit.id !== habitId)
+      if (!row.done && willBeDone && row.scheduled && !othersLeft && celebratedOn.current !== today) {
+        celebratedOn.current = today
+        celebrate()
+      } else haptic(!row.done && willBeDone ? 'success' : 'light')
+    }
+
     if (optimistic) {
       const patch: Partial<HabitLog> = {}
       if (payload.completed !== undefined) patch.completed = payload.completed
@@ -272,12 +392,7 @@ export default function HabitsClient({ userId, habits, logs, today }: Props) {
       if (payload.duration_mins !== undefined) patch.duration_mins = payload.duration_mins
       setLogPatch((p) => ({ ...p, [habitId]: { ...p[habitId], ...patch } }))
     }
-    const rollback = () => setLogPatch((p) => {
-      if (!(habitId in p)) return p
-      const next = { ...p }
-      delete next[habitId]
-      return next
-    })
+    const rollback = () => setLogPatch((p) => without(p, habitId))
     try {
       const res = await fetch('/api/habits/log', {
         method: 'POST',
@@ -286,59 +401,120 @@ export default function HabitsClient({ userId, habits, logs, today }: Props) {
       })
       if (!res.ok) {
         rollback()
-        setActionError('That was not saved. Try again.')
+        const body = await res.json().catch(() => ({}))
+        toast.error('That was not saved', { description: body?.error || 'Try again.' })
       }
     } catch {
       rollback()
-      setActionError('That was not saved — check your connection and try again.')
+      toast.error('That was not saved', { description: 'Check your connection and try again.' })
     } finally {
       flights.set(habitId, Math.max(0, (flights.get(habitId) ?? 1) - 1))
       settle(`log:${habitId}`)
     }
     refresh()
-  }, [today, refresh, settle])
+  }, [today, refresh, settle, toast])
 
-  const deleteHabit = useCallback(async (h: Habit) => {
-    setMenuOpenId(null)
-    if (busy.current.has(h.id)) return
-    if (!confirm('Delete this habit? History will be removed too.')) return
-    busy.current.add(h.id)
-    setActionError(null)
-    setHidden((p) => new Set(p).add(h.id))
-    const unhide = () => setHidden((p) => {
-      const next = new Set(p)
-      next.delete(h.id)
-      return next
-    })
-    try {
-      const res = await fetch(`/api/habits/${h.id}`, { method: 'DELETE' })
-      if (!res.ok) {
-        unhide()
-        setActionError('That habit could not be deleted. Try again.')
-      }
-    } catch {
-      unhide()
-      setActionError('That habit could not be deleted — check your connection and try again.')
-    } finally {
-      busy.current.delete(h.id)
-      settle(h.id)
+  /** Swipe right on a card: the one-gesture version of its widget, with Undo. */
+  const quickLog = useCallback((h: Habit) => {
+    const row = view.current.rows.find((r) => r.habit.id === h.id)
+    const cur = row?.log
+    const before: LogPayload = {
+      completed: cur?.completed ?? false,
+      value: cur?.value ?? 0,
+      duration_mins: cur?.duration_mins ?? 0,
     }
-    refresh()
-  }, [refresh, settle])
+    let next: LogPayload
+    let title: string
+    let success = true
+    if (h.type === 'counter') {
+      const target = Math.max(1, h.target_value)
+      const v = Math.min(target * 2, (cur?.value ?? 0) + 1)
+      if (v === (cur?.value ?? 0)) return
+      next = { value: v, completed: v >= target }
+      title = `${h.name}: ${v} of ${target}${h.unit ? ` ${h.unit}` : ''}`
+    } else if (row?.done) {
+      next = { completed: false, value: 0, duration_mins: 0 }
+      title = `${h.name} marked not done`
+      success = false
+    } else if (h.type === 'duration') {
+      const mins = h.time_target_mins || 30
+      next = { completed: true, value: mins, duration_mins: mins }
+      title = `${h.name}: ${mins} min logged`
+    } else {
+      next = { completed: true, value: 1 }
+      title = `${h.name} done`
+    }
+    void logHabit(h.id, next)
+    toast({
+      id: `habit-${h.id}`,
+      title,
+      variant: success ? 'success' : 'default',
+      action: { label: 'Undo', onClick: () => { void logHabit(h.id, before) } },
+    })
+  }, [logHabit, toast])
+
+  /** Pause or resume. Requests for one habit run in order, so Undo is always safe. */
+  const setPaused = useCallback((h: Habit, paused: boolean, announce: boolean) => {
+    const flights = pauseInFlight.current
+    flights.set(h.id, (flights.get(h.id) ?? 0) + 1)
+    setPausePatch((p) => ({ ...p, [h.id]: paused }))
+
+    const run = async () => {
+      try {
+        const res = await fetch(`/api/habits/${h.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ is_paused: paused }),
+        })
+        if (!res.ok) throw new Error(String(res.status))
+      } catch {
+        // Only undo our own value: a later tap may already have replaced it.
+        setPausePatch((p) => (p[h.id] === paused ? without(p, h.id) : p))
+        toast.error('That change was not saved', { description: 'Check your connection and try again.' })
+      } finally {
+        flights.set(h.id, Math.max(0, (flights.get(h.id) ?? 1) - 1))
+        settle(h.id)
+        refresh()
+      }
+    }
+    const prev = pauseChain.current.get(h.id) ?? Promise.resolve()
+    pauseChain.current.set(h.id, prev.then(run))
+
+    if (announce) {
+      haptic('light')
+      toast({
+        id: `pause-${h.id}`,
+        title: paused ? `${h.name} paused` : `${h.name} resumed`,
+        description: paused ? 'It will not count against today or your streak.' : undefined,
+        action: { label: 'Undo', onClick: () => setPaused(h, !paused, false) },
+      })
+    }
+  }, [refresh, settle, toast])
+
+  const togglePause = useCallback((h: Habit) => setPaused(h, !h.is_paused, true), [setPaused])
+
+  const deleteHabit = useCallback((h: Habit) => {
+    setDetailOpen(false)
+    // Let the sheet finish closing before the habit leaves the list.
+    window.setTimeout(() => remove(h.id, `/api/habits/${h.id}`, `${h.name} deleted`), 260)
+  }, [remove])
 
   const dismissAiStarter = useCallback(async (id: string) => {
-    await fetch(`/api/habits/${id}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ai_starter_pack: null }),
-    })
+    try {
+      await fetch(`/api/habits/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ai_starter_pack: null }),
+      })
+    } catch {
+      toast.error('Could not clear those tips')
+    }
     refresh()
-  }, [refresh])
+  }, [refresh, toast])
 
   const [generatingAiFor, setGeneratingAiFor] = useState<string | null>(null)
   const generateAiStarter = useCallback(async (id: string) => {
     setGeneratingAiFor(id)
-    setActionError(null)
     try {
       const res = await fetch('/api/ai/habit-starter', {
         method: 'POST',
@@ -347,15 +523,15 @@ export default function HabitsClient({ userId, habits, logs, today }: Props) {
       })
       if (!res.ok) {
         const b = await res.json().catch(() => ({}))
-        setActionError(b?.error || 'AI tips failed — try again')
+        toast.error('AI tips failed', { description: b?.error || 'Try again in a moment.' })
       } else {
         refresh()
       }
     } catch (e: any) {
-      setActionError(e?.message || 'Network error')
+      toast.error('AI tips failed', { description: e?.message || 'Network error' })
     }
     setGeneratingAiFor(null)
-  }, [refresh])
+  }, [refresh, toast])
 
   const addRelatedHabit = useCallback(async (h: any) => {
     // One request per suggestion, however many times it is tapped.
@@ -363,7 +539,7 @@ export default function HabitsClient({ userId, habits, logs, today }: Props) {
     if (busy.current.has(key)) return
     busy.current.add(key)
     try {
-      await fetch('/api/habits', {
+      const res = await fetch('/api/habits', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -379,59 +555,49 @@ export default function HabitsClient({ userId, habits, logs, today }: Props) {
           schedule_kind: 'daily',
         }),
       })
+      if (res.ok) toast.success(`${h.name} added to your habits`)
+      else toast.error('Could not add that habit')
       refresh()
+    } catch {
+      toast.error('Could not add that habit', { description: 'Check your connection and try again.' })
     } finally {
       busy.current.delete(key)
     }
-  }, [userId, refresh])
+  }, [userId, refresh, toast])
 
-  const togglePause = useCallback(async (h: Habit) => {
-    setMenuOpenId(null)
-    if (busy.current.has(h.id)) return
-    busy.current.add(h.id)
-    setActionError(null)
-    const paused = !h.is_paused
-    setPausePatch((p) => ({ ...p, [h.id]: paused }))
-    const rollback = () => setPausePatch((p) => {
-      const next = { ...p }
-      delete next[h.id]
-      return next
-    })
-    try {
-      const res = await fetch(`/api/habits/${h.id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ is_paused: paused }),
-      })
-      if (!res.ok) {
-        rollback()
-        setActionError('That change was not saved. Try again.')
-      }
-    } catch {
-      rollback()
-      setActionError('That change was not saved — check your connection and try again.')
-    } finally {
-      busy.current.delete(h.id)
-      settle(h.id)
-    }
-    refresh()
-  }, [refresh, settle])
-
-  const toggleMenu = useCallback((id: string) => {
-    setMenuOpenId((cur) => (cur === id ? null : id))
+  const openDetail = useCallback((id: string) => {
+    setDetailId(id)
+    setDetailOpen(true)
   }, [])
+  const closeDetail = useCallback(() => setDetailOpen(false), [])
+  // The form opens on top of the detail sheet, which stays open underneath.
+  // Closing one sheet while another opens would release the page scroll lock
+  // in the wrong order and leave the page unable to scroll afterwards.
   const editHabit = useCallback((h: Habit) => {
-    setMenuOpenId(null)
     setFormOpen(habitToForm(h))
   }, [])
   const closeForm = useCallback(() => setFormOpen(null), [])
   const onSaved = useCallback(() => { setFormOpen(null); refresh() }, [refresh])
+  const nextSort = useCallback(() => {
+    const next = SORTS[(SORTS.indexOf(sort) + 1) % SORTS.length]
+    haptic('light')
+    setSort(next)
+    // The label is hidden on narrow phones, so say what changed.
+    toast({ id: 'habits-sort', title: `Sorted by ${SORT_LABEL[next].toLowerCase()}`, duration: 1600 })
+  }, [sort, setSort, toast])
+
+  const detail = detailId ? rows.find((r) => r.habit.id === detailId) : undefined
+
+  const headline =
+    scheduledRows.length === 0 ? 'Nothing scheduled today'
+      : allDone ? 'All done today'
+      : `${remaining} to go`
 
   return (
     <div className="page-shell page-stack">
       <PageHeader
         title="Habits"
-        subtitle={new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
+        subtitle={formatDay(today, { weekday: 'long', month: 'long', day: 'numeric' })}
         actions={
           <button type="button" onClick={() => setFormOpen({ ...blankForm })} className="btn btn-gold">
             <Plus size={18} aria-hidden /> New
@@ -439,41 +605,48 @@ export default function HabitsClient({ userId, habits, logs, today }: Props) {
         }
       />
 
-      {actionError && (
-        <div className="notice notice-error items-center py-1.5 pr-1.5" role="alert">
-          <p className="min-w-0 flex-1">{actionError}</p>
-          <button type="button" onClick={() => setActionError(null)} aria-label="Dismiss" className="icon-btn">
-            <X size={18} aria-hidden />
-          </button>
-        </div>
-      )}
-
-      <div className={cn(visible.length > 0 ? 'page-grid-2 items-start' : undefined)}>
-        {/* Aggregate progress card */}
-        <section aria-label="Today's habit progress" className="nafs-card p-4">
-          <div className="mb-3 flex items-center justify-between gap-3">
-            <p className="section-title min-w-0 truncate">Today&apos;s habit progress</p>
-            <span className={cn('text-2xl font-bold tabular-nums leading-none',
-              allDone ? 'text-emerald-400' : pct >= 50 ? 'text-gold' : 'text-muted-foreground'
-            )}>{pct}%</span>
-          </div>
-          <div className="progress-track" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={pct}>
-            <div className="progress-fill" style={{ width: `${pct}%`, ...(allDone ? { background: '#34d399' } : null) }} />
-          </div>
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
-            <span className="tabular-nums text-muted-foreground">
-              {scheduled.length} active · {doneToday} done today
+      <div className={cn(rows.length > 0 ? 'page-grid-2 items-stretch' : undefined)}>
+        {/* Today at a glance */}
+        {rows.length > 0 && (
+        <section aria-label="Today's habit progress" className="nafs-card flex items-center gap-4 p-4">
+          <ProgressRing
+            value={doneToday}
+            max={Math.max(1, scheduledRows.length)}
+            size={76}
+            strokeWidth={7}
+            color={allDone ? '#34d399' : '#C9A227'}
+            label={`${doneToday} of ${scheduledRows.length} habits done today`}
+          >
+            <span className="text-xl font-bold tabular-nums text-foreground">
+              {doneToday}
+              <span className="text-sm font-semibold text-muted-foreground">/{scheduledRows.length}</span>
             </span>
-            {longestStreak > 0 && (
-              <span className="inline-flex items-center gap-1 font-semibold tabular-nums text-orange-400">
-                <Flame size={13} aria-hidden /> longest streak: {longestStreak}d
-              </span>
-            )}
+          </ProgressRing>
+          <div className="min-w-0 flex-1">
+            <p className="section-header">Today</p>
+            <p className={cn('mt-1 truncate text-lg font-bold leading-tight',
+              allDone ? 'text-emerald-300' : 'text-foreground')}>
+              {headline}
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums text-muted-foreground">
+              {scheduledRows.length > 0 && <span>{pct}% complete</span>}
+              {bestStreak > 0 && (
+                <span className="inline-flex items-center gap-1 font-semibold text-orange-400">
+                  <Flame size={13} aria-hidden /> {bestStreak}d streak
+                </span>
+              )}
+              {longestStreak > bestStreak && (
+                <span className="inline-flex items-center gap-1">
+                  <Trophy size={12} aria-hidden /> best {longestStreak}d
+                </span>
+              )}
+            </div>
           </div>
         </section>
+        )}
 
         {/* History teaser */}
-        {visible.length > 0 && (
+        {rows.length > 0 && (
           <HistoryTeaserCard
             days={history}
             title="Habits history"
@@ -485,11 +658,11 @@ export default function HabitsClient({ userId, habits, logs, today }: Props) {
       </div>
 
       {/* Empty state */}
-      {visible.length === 0 && (
+      {rows.length === 0 && (
         <EmptyState
           icon={<Repeat size={24} />}
           title="No habits yet"
-          description="Tap New to create your first habit."
+          description="Small things, done daily. Add the first one and tick it off today."
           action={
             <button type="button" onClick={() => setFormOpen({ ...blankForm })} className="btn btn-gold">
               <Plus size={18} aria-hidden /> New habit
@@ -499,29 +672,71 @@ export default function HabitsClient({ userId, habits, logs, today }: Props) {
       )}
 
       {/* Habit cards */}
-      {visible.length > 0 && (
-        <section>
-          <div className="section-row">
-            <h2 className="section-header">Your habits</h2>
+      {rows.length > 0 && (
+        <section aria-label="Your habits">
+          <div className="mb-3 flex items-center gap-2">
+            <div className="scroll-x -ml-4 min-w-0 flex-1 pl-4 md:ml-0 md:pl-0" role="group" aria-label="Filter habits">
+              {FILTERS.filter((f) => f !== 'off' || counts.off > 0 || filter === 'off').map((f) => (
+                <button key={f} type="button" aria-pressed={filter === f}
+                  onClick={() => { if (filter !== f) { haptic('light'); setFilter(f) } }}
+                  className="chip min-h-[44px] font-semibold">
+                  {FILTER_LABEL[f]}
+                  <span className={cn('rounded-full px-1.5 text-[11px] tabular-nums leading-4',
+                    filter === f ? 'bg-gold/20' : 'bg-white/10')}>{counts[f]}</span>
+                </button>
+              ))}
+            </div>
+            <button type="button" onClick={nextSort}
+              aria-label={`Sorted by ${SORT_LABEL[sort]}. Change sort order`}
+              className="btn btn-secondary flex-shrink-0 px-3">
+              <ArrowUpDown size={15} aria-hidden />
+              <span className="hidden text-[13px] sm:inline">{SORT_LABEL[sort]}</span>
+            </button>
           </div>
-          <div className="page-grid-2 items-start">
-            {visible.map((h) => (
-              <HabitCard key={h.id} habit={h} log={todayLogById.get(h.id)}
-                habitLogs={logsByHabit.get(h.id) ?? EMPTY_LOGS} today={today}
-                menuOpen={menuOpenId === h.id}
-                onMenuToggle={toggleMenu}
-                onEdit={editHabit}
-                onDelete={deleteHabit}
-                onPause={togglePause}
-                onLog={logHabit}
-                onDismissAi={dismissAiStarter}
-                onGenerateAi={generateAiStarter}
-                generatingAi={generatingAiFor === h.id}
-                onAddRelated={addRelatedHabit}
-              />
-            ))}
-          </div>
+
+          {shown.length === 0 ? (
+            <div className="nafs-card flex flex-col items-center gap-3 px-4 py-8 text-center">
+              <p className="text-sm text-muted-foreground">{FILTER_EMPTY[filter]}</p>
+              <button type="button" onClick={() => setFilter('all')} className="btn btn-secondary">
+                Show all habits
+              </button>
+            </div>
+          ) : (
+            <div className="page-grid-2 items-start">
+              {shown.map((r) => (
+                <HabitCard key={r.habit.id} habit={r.habit} log={r.log}
+                  habitLogs={r.logs} today={today}
+                  scheduled={r.scheduled} done={r.done} streak={r.streak}
+                  onOpen={openDetail}
+                  onQuick={quickLog}
+                  onPause={togglePause}
+                  onLog={logHabit}
+                />
+              ))}
+            </div>
+          )}
+
+          <p className="mt-3 px-1 text-xs text-muted-foreground md:hidden">
+            Swipe a habit right to log it, left to pause it.
+          </p>
         </section>
+      )}
+
+      {/* Detail sheet */}
+      {detail && (
+        <HabitDetailSheet
+          open={detailOpen}
+          row={detail}
+          today={today}
+          onClose={closeDetail}
+          onEdit={editHabit}
+          onPause={togglePause}
+          onDelete={deleteHabit}
+          onDismissAi={dismissAiStarter}
+          onGenerateAi={generateAiStarter}
+          generatingAi={generatingAiFor === detail.habit.id}
+          onAddRelated={addRelatedHabit}
+        />
       )}
 
       {/* Create / Edit sheet */}
@@ -541,197 +756,333 @@ export default function HabitsClient({ userId, habits, logs, today }: Props) {
 // HABIT CARD
 // ============================================================
 const HabitCard = memo(function HabitCard({
-  habit, log, habitLogs, today, onLog, onEdit, onDelete, onPause, menuOpen, onMenuToggle,
-  onDismissAi, onGenerateAi, generatingAi, onAddRelated,
+  habit, log, habitLogs, today, scheduled, done, streak, onLog, onOpen, onQuick, onPause,
 }: {
   habit: Habit
   log: HabitLog | undefined
   habitLogs: HabitLog[]
   today: string
+  scheduled: boolean
+  done: boolean
+  streak: number
   onLog: (habitId: string, p: LogPayload) => void
-  onEdit: (h: Habit) => void
-  onDelete: (h: Habit) => void
+  onOpen: (id: string) => void
+  onQuick: (h: Habit) => void
   onPause: (h: Habit) => void
-  menuOpen: boolean
-  onMenuToggle: (id: string) => void
+}) {
+  const habitId = habit.id
+  const log_ = useCallback((p: LogPayload) => onLog(habitId, p), [onLog, habitId])
+
+  const { week, weekDone } = useMemo(() => {
+    const byDate = indexLogs(habitLogs, log, today)
+    const monday = mondayOf(today)
+    let count = 0
+    byDate.forEach((l, date) => { if (date >= monday && date <= today && isComplete(habit, l)) count++ })
+    return { week: buildCells(habit, byDate, shiftDate(today, -6), 7, today), weekDone: count }
+  }, [habit, habitLogs, log, today])
+  const weekHits = week.filter((c) => c.state === 'done').length
+
+  const start: SwipeAction | undefined =
+    !scheduled || habit.type === 'subject' ? undefined
+      : habit.type === 'counter'
+        ? { label: 'Add one', icon: <Plus size={16} aria-hidden />, tone: 'green', onAction: () => onQuick(habit) }
+        : done
+          ? { label: 'Not done', icon: <RotateCcw size={16} aria-hidden />, tone: 'neutral', onAction: () => onQuick(habit) }
+          : { label: 'Done', icon: <Check size={16} aria-hidden />, tone: 'green', onAction: () => onQuick(habit) }
+  const end: SwipeAction = habit.is_paused
+    ? { label: 'Resume', icon: <Play size={16} aria-hidden />, tone: 'gold', onAction: () => onPause(habit) }
+    : { label: 'Pause', icon: <Pause size={16} aria-hidden />, tone: 'gold', onAction: () => onPause(habit) }
+
+  return (
+    // The card's own controls (and its detail sheet) cover both swipe actions
+    // for mouse, keyboard and screen readers.
+    <SwipeRow start={start} end={end} hideFallback className="min-w-0 rounded-2xl">
+      <article className={cn(
+        'rounded-2xl border p-4 transition-colors duration-200',
+        done ? 'border-emerald-500/30 bg-emerald-500/[0.08]'
+          : habit.is_paused ? 'border-white/[0.06] bg-white/[0.03]'
+          : 'border-white/10 bg-white/5'
+      )}>
+        {/* Header row */}
+        <div className="flex items-start gap-1">
+          <button type="button" onClick={() => onOpen(habitId)}
+            className="pressable-dim -m-1 flex min-w-0 flex-1 items-start gap-3 rounded-xl p-1 text-left">
+            <span aria-hidden className={cn(
+              'relative flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-xl text-xl',
+              done ? 'bg-emerald-500/20' : 'border border-white/10 bg-white/[0.08]',
+              habit.is_paused && 'opacity-60'
+            )}>
+              {habit.emoji}
+              {done && (
+                <span className="anim-pop absolute -bottom-1 -right-1 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-emerald-400 text-navy">
+                  <Check size={11} strokeWidth={3.5} />
+                </span>
+              )}
+            </span>
+            <span className={cn('block min-w-0 flex-1 pt-0.5', habit.is_paused && 'opacity-70')}>
+              <span className={cn('block break-words text-[15px] font-semibold leading-tight',
+                done ? 'text-emerald-300' : 'text-foreground')}>
+                {habit.name}
+              </span>
+              <span className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                <span className="truncate">{formatSchedule(habit)}</span>
+                {habit.ai_starter_pack && <Sparkles size={12} className="flex-shrink-0 text-cyan-300" />}
+              </span>
+              <span className="sr-only">
+                {done ? '. Done today' : ''}{habit.ai_starter_pack ? '. AI tips available' : ''}. Open details
+              </span>
+            </span>
+          </button>
+          <div className="-mr-2 -mt-1 flex flex-shrink-0 items-center">
+            {streak > 0 && (
+              <span className="inline-flex items-center gap-1 text-xs font-bold tabular-nums text-orange-400">
+                <Flame size={13} aria-hidden /> {streak}
+                <span className="sr-only"> day streak</span>
+              </span>
+            )}
+            <button type="button" onClick={() => onOpen(habitId)}
+              aria-label={`Options for ${habit.name}`} aria-haspopup="dialog"
+              className="icon-btn">
+              <MoreHorizontal size={18} aria-hidden />
+            </button>
+          </div>
+        </div>
+
+        {/* Last seven days */}
+        <div className="mt-3 flex items-end gap-3">
+          <div className="grid min-w-0 flex-1 grid-cols-7 gap-1.5" role="img"
+            aria-label={`Last 7 days: done on ${weekHits}`}>
+            {week.map((c) => (
+              <span key={c.date} className="flex flex-col items-center gap-1.5">
+                <span className={cn('text-[10px] font-medium leading-none',
+                  c.date === today ? 'text-foreground' : 'text-muted-foreground/70')}>
+                  {WEEKDAY_INITIALS[weekdayIndex(c.date)]}
+                </span>
+                <span className={cn('h-1.5 rounded-full transition-colors duration-200', DAY_BAR[c.state])} />
+              </span>
+            ))}
+          </div>
+          {habit.schedule_kind === 'per_week' && (
+            <span className={cn('flex-shrink-0 text-[11px] font-semibold tabular-nums leading-none',
+              weekDone >= (habit.weekly_target ?? 1) ? 'text-emerald-400' : 'text-muted-foreground')}>
+              {weekDone}/{habit.weekly_target ?? 1} this week
+            </span>
+          )}
+        </div>
+
+        {/* Not actionable today */}
+        {!scheduled && (
+          <p className="mt-3 text-xs text-muted-foreground">
+            {habit.is_paused ? 'Paused. Swipe left or open it to resume.' : 'Not scheduled today'}
+          </p>
+        )}
+
+        {/* Type-specific widget */}
+        {scheduled && (
+          <div className="mt-3">
+            {habit.type === 'simple' && <SimpleWidget done={done} onLog={log_} />}
+            {habit.type === 'counter' && <CounterWidget habit={habit} log={log} onLog={log_} />}
+            {habit.type === 'duration' && <DurationWidget habit={habit} log={log} done={done} onLog={log_} />}
+            {habit.type === 'subject' && <SubjectWidget habit={habit} log={log} onLog={log_} />}
+          </div>
+        )}
+      </article>
+    </SwipeRow>
+  )
+})
+
+// ============================================================
+// DETAIL SHEET
+// ============================================================
+const HEAT_WEEKS = 12
+
+function HabitDetailSheet({
+  open, row, today, onClose, onEdit, onPause, onDelete,
+  onDismissAi, onGenerateAi, generatingAi, onAddRelated,
+}: {
+  open: boolean
+  row: Row
+  today: string
+  onClose: () => void
+  onEdit: (h: Habit) => void
+  onPause: (h: Habit) => void
+  onDelete: (h: Habit) => void
   onDismissAi: (id: string) => void
   onGenerateAi: (id: string) => void
   generatingAi: boolean
   onAddRelated: (h: any) => void
 }) {
-  const scheduled = isScheduledToday(habit)
-  const done = isCompletedToday(habit, log)
-  const habitId = habit.id
-  const log_ = useCallback((p: LogPayload) => onLog(habitId, p), [onLog, habitId])
+  const { habit, log, logs, streak } = row
+  const pack = habit.ai_starter_pack
 
-  // Computed from the logs rather than read from habits.current_streak. That
-  // column is only recalculated when something is logged, so after a missed day
-  // it keeps showing the old streak until the next log silently corrects it.
-  const liveStreak = useMemo(
-    () => currentStreak(habit as any, habitLogs as any, today),
-    [habit, habitLogs, today],
-  )
+  const { cells, doneDays, rate } = useMemo(() => {
+    const byDate = indexLogs(logs, log, today)
+    const from = shiftDate(mondayOf(today), -7 * (HEAT_WEEKS - 1))
+    const grid = buildCells(habit, byDate, from, HEAT_WEEKS * 7, today)
+
+    // Last 30 days: how often it was done when it was due.
+    const month = buildCells(habit, byDate, shiftDate(today, -29), 30, today)
+    const done = month.filter((c) => c.state === 'done').length
+    let due = done + month.filter((c) => c.state === 'missed').length
+    if (habit.schedule_kind === 'per_week') {
+      const created = (habit.created_at ?? '').slice(0, 10)
+      const activeDays = created ? Math.min(30, Math.max(1, daysBetween(created, today) + 1)) : 30
+      due = Math.max(1, Math.round(((habit.weekly_target ?? 1) * activeDays) / 7))
+    }
+    return {
+      cells: grid,
+      doneDays: grid.filter((c) => c.state === 'done').length,
+      rate: due > 0 ? Math.min(100, Math.round((done / due) * 100)) : null,
+    }
+  }, [habit, logs, log, today])
+
+  const best = Math.max(habit.longest_streak ?? 0, streak)
 
   return (
-    <article className={cn(
-      'min-w-0 rounded-2xl border p-4 transition-colors',
-      done ? 'border-emerald-500/30 bg-emerald-500/[0.08]'
-        : habit.is_paused ? 'border-white/[0.06] bg-white/[0.03]'
-        : 'border-white/10 bg-white/5'
-    )}>
-      {/* Header row */}
-      <div className="flex items-start gap-3">
-        <div aria-hidden className={cn(
-          'flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-xl text-xl',
-          done ? 'bg-emerald-500/20' : 'border border-white/10 bg-white/[0.08]',
-          habit.is_paused && 'opacity-60'
-        )}>
-          {habit.emoji}
-        </div>
-        <div className={cn('min-w-0 flex-1 pt-0.5', habit.is_paused && 'opacity-70')}>
-          <h3 className={cn('break-words text-[15px] font-semibold leading-tight', done ? 'text-emerald-300' : 'text-foreground')}>
-            {habit.name}
-          </h3>
-          <p className="mt-1 truncate text-xs text-muted-foreground">{formatSchedule(habit)}</p>
-        </div>
-        {/* Streak / done indicator */}
-        <div className="-mr-2 -mt-1 flex flex-shrink-0 items-center gap-1">
-          {done ? (
-            <span className="badge badge-green">
-              <Check size={12} aria-hidden /> done
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title={<><span aria-hidden>{habit.emoji} </span>{habit.name}</>}
+      footer={
+        <>
+          <button type="button" onClick={() => onDelete(habit)} aria-label={`Delete ${habit.name}`}
+            className="icon-btn icon-btn-solid text-red-300">
+            <Trash2 size={18} aria-hidden />
+          </button>
+          <button type="button" onClick={() => onPause(habit)} className="btn btn-secondary min-w-0 flex-1">
+            {habit.is_paused ? <Play size={16} aria-hidden /> : <Pause size={16} aria-hidden />}
+            {habit.is_paused ? 'Resume' : 'Pause'}
+          </button>
+          <button type="button" onClick={() => onEdit(habit)} className="btn btn-gold min-w-0 flex-1">
+            <Pencil size={16} aria-hidden /> Edit
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-5">
+        <p className="text-sm text-muted-foreground">
+          {formatSchedule(habit)}{habit.is_paused ? ' · Paused' : ''}
+        </p>
+
+        {/* Numbers */}
+        <div className="grid grid-cols-3 gap-2">
+          <div className="stat-tile">
+            <span className="stat-value flex items-center gap-1">
+              {streak}
+              {streak > 0 && <Flame size={15} className="flex-shrink-0 text-orange-400" aria-hidden />}
             </span>
-          ) : liveStreak > 0 ? (
-            <span className="inline-flex items-center gap-1 text-xs font-bold tabular-nums text-orange-400">
-              <Flame size={13} aria-hidden /> {liveStreak}d
-            </span>
-          ) : null}
-          {/* Kebab */}
-          <div className="relative">
-            <button type="button"
-              onClick={(e) => { e.stopPropagation(); onMenuToggle(habitId) }}
-              aria-label={`Options for ${habit.name}`} aria-haspopup="menu" aria-expanded={menuOpen}
-              className="icon-btn">
-              <MoreVertical size={18} aria-hidden />
-            </button>
-            {menuOpen && (
-              <div role="menu"
-                className="anim-fade absolute right-0 top-12 z-20 w-44 overflow-hidden rounded-xl border border-white/10 bg-popover shadow-xl">
-                <MenuItem icon={<Pencil size={16} aria-hidden />} label="Edit" onClick={() => onEdit(habit)} />
-                <MenuItem icon={habit.is_paused ? <Play size={16} aria-hidden /> : <Pause size={16} aria-hidden />}
-                  label={habit.is_paused ? 'Resume' : 'Pause'} onClick={() => onPause(habit)} />
-                <MenuItem icon={<Trash2 size={16} aria-hidden />} label="Delete" onClick={() => onDelete(habit)} danger />
+            <span className="stat-label">Streak</span>
+          </div>
+          <div className="stat-tile">
+            <span className="stat-value">{best}</span>
+            <span className="stat-label">Best</span>
+          </div>
+          <div className="stat-tile">
+            <span className="stat-value">{rate === null ? '–' : `${rate}%`}</span>
+            <span className="stat-label">30 days</span>
+          </div>
+        </div>
+
+        {/* Heatmap */}
+        <div>
+          <div className="mb-2 flex items-baseline justify-between gap-3">
+            <p className="section-header">Last {HEAT_WEEKS} weeks</p>
+            <p className="text-xs tabular-nums text-muted-foreground">
+              {doneDays} day{doneDays === 1 ? '' : 's'} done
+            </p>
+          </div>
+          <div className="mx-auto w-full max-w-[19rem]">
+            <div className="grid grid-flow-col grid-rows-7 gap-1" role="img"
+              style={{ gridAutoColumns: 'minmax(0, 1fr)' }}
+              aria-label={`Done on ${doneDays} days in the last ${HEAT_WEEKS} weeks`}>
+              {cells.map((c) => (
+                <span key={c.date} className={cn('aspect-square rounded-[4px]', HEAT_CELL[c.state])} />
+              ))}
+            </div>
+            <div className="mt-2.5 flex items-center justify-between gap-3 text-[11px] text-muted-foreground">
+              <span className="tabular-nums">{formatDay(cells[0].date, { month: 'short', day: 'numeric' })}</span>
+              <span className="flex items-center gap-3">
+                <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-[3px] bg-emerald-400" />Done</span>
+                <span className="flex items-center gap-1.5"><span className="h-2 w-2 rounded-[3px] bg-white/[0.14]" />Missed</span>
+              </span>
+              <span>Today</span>
+            </div>
+          </div>
+        </div>
+
+        {/* Why */}
+        {habit.why && (
+          <div className="flex gap-2.5 border-l-2 border-gold/40 py-0.5 pl-3">
+            <Quote size={13} className="mt-0.5 flex-shrink-0 text-gold/70" aria-hidden />
+            <p className="selectable min-w-0 break-words text-sm leading-snug text-muted-foreground">{habit.why}</p>
+          </div>
+        )}
+
+        {/* AI tips */}
+        {!pack ? (
+          <button type="button" onClick={() => onGenerateAi(habit.id)} disabled={generatingAi}
+            className="btn btn-block border border-cyan-400/30 bg-cyan-500/[0.08] text-cyan-300">
+            {generatingAi ? <RefreshCw size={14} className="animate-spin" aria-hidden /> : <Sparkles size={14} aria-hidden />}
+            {generatingAi ? 'Asking AI…' : 'Get AI tips'}
+          </button>
+        ) : (
+          <div className="space-y-2 rounded-xl border border-cyan-400/30 bg-gradient-to-br from-cyan-500/10 via-blue-700/5 to-transparent p-3">
+            <div className="flex items-start gap-2">
+              <Sparkles size={14} className="mt-0.5 flex-shrink-0 text-cyan-400" aria-hidden />
+              <div className="selectable min-w-0 flex-1 space-y-2">
+                {pack.pattern_insight && (
+                  <p className="flex gap-1.5 break-words text-[13px] leading-snug text-foreground">
+                    <BarChart3 size={13} className="mt-0.5 flex-shrink-0 text-cyan-300" aria-hidden />
+                    <span className="min-w-0">{pack.pattern_insight}</span>
+                  </p>
+                )}
+                {pack.how_to_succeed && (
+                  <p className="flex gap-1.5 break-words text-[13px] leading-snug text-foreground">
+                    <Check size={13} className="mt-0.5 flex-shrink-0 text-emerald-300" aria-hidden />
+                    <span className="min-w-0">{pack.how_to_succeed}</span>
+                  </p>
+                )}
+                {pack.best_time && (
+                  <p className="flex gap-1.5 break-words text-[13px] leading-snug text-foreground">
+                    <Clock size={13} className="mt-0.5 flex-shrink-0 text-gold" aria-hidden />
+                    <span className="min-w-0">Best time: {pack.best_time}</span>
+                  </p>
+                )}
+              </div>
+              <button type="button" onClick={() => onDismissAi(habit.id)}
+                className="icon-btn -mr-1.5 -mt-1.5"
+                aria-label="Clear AI tips">
+                <X size={18} aria-hidden />
+              </button>
+            </div>
+
+            {(pack.related_habits?.length ?? 0) > 0 && (
+              <div className="space-y-2 border-t border-white/[0.08] pt-2">
+                <p className="text-[11px] font-semibold uppercase tracking-wider text-cyan-300">Stack with these</p>
+                {pack.related_habits.map((r, i) => (
+                  <div key={i} className="surface-inset flex items-center gap-2.5 p-2 pl-3">
+                    <span className="text-lg" aria-hidden>{r.emoji || '⭐'}</span>
+                    <div className="min-w-0 flex-1">
+                      <p className="truncate text-[13px] font-semibold text-foreground">{r.name}</p>
+                      <p className="truncate text-[11px] text-muted-foreground">
+                        {r.type === 'simple' ? 'Yes/No · daily'
+                          : r.type === 'counter' ? `${r.target_value ?? '?'} ${r.unit ?? ''} · daily`
+                          : `${r.time_target_mins ?? '?'} min · daily`}
+                      </p>
+                    </div>
+                    <button type="button" onClick={() => onAddRelated(r)}
+                      aria-label={`Add ${r.name}`}
+                      className="btn btn-teal btn-sm min-h-[44px] flex-shrink-0">
+                      <Plus size={14} aria-hidden /> Add
+                    </button>
+                  </div>
+                ))}
               </div>
             )}
           </div>
-        </div>
+        )}
       </div>
-
-      {/* If not scheduled today, show small note + return */}
-      {!scheduled && !habit.is_paused && (
-        <p className="mt-3 text-xs italic text-muted-foreground">Not scheduled today</p>
-      )}
-      {habit.is_paused && (
-        <p className="mt-3 text-xs italic text-muted-foreground">Paused</p>
-      )}
-
-      {/* Type-specific widget */}
-      {scheduled && !habit.is_paused && (
-        <div className="mt-3">
-          {habit.type === 'simple' && <SimpleWidget done={done} onLog={log_} />}
-          {habit.type === 'counter' && <CounterWidget habit={habit} log={log} onLog={log_} />}
-          {habit.type === 'duration' && <DurationWidget habit={habit} log={log} done={done} onLog={log_} />}
-          {habit.type === 'subject' && <SubjectWidget habit={habit} log={log} onLog={log_} />}
-        </div>
-      )}
-
-      {/* Why */}
-      {habit.why && (
-        <p className="mt-3 break-words text-xs italic text-muted-foreground">&quot;{habit.why}&quot;</p>
-      )}
-
-      {/* Manual AI tips trigger when none yet */}
-      {!habit.ai_starter_pack && (
-        <button type="button" onClick={(e) => { e.stopPropagation(); onGenerateAi(habitId) }} disabled={generatingAi}
-          className="pressable mt-3 flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-cyan-400/30
-                     bg-cyan-500/[0.08] text-[13px] font-semibold text-cyan-300 transition-colors
-                     active:bg-cyan-500/20 disabled:opacity-50">
-          {generatingAi ? <RefreshCw size={14} className="animate-spin" aria-hidden /> : <Sparkles size={14} aria-hidden />}
-          {generatingAi ? 'Asking AI…' : 'Get AI tips'}
-        </button>
-      )}
-
-      {/* AI starter pack */}
-      {habit.ai_starter_pack && (
-        <div className="mt-3 space-y-2 rounded-xl border border-cyan-400/30 bg-gradient-to-br from-cyan-500/10 via-blue-700/5 to-transparent p-3">
-          <div className="flex items-start gap-2">
-            <Sparkles size={14} className="mt-0.5 flex-shrink-0 text-cyan-400" aria-hidden />
-            <div className="min-w-0 flex-1 space-y-2">
-              {habit.ai_starter_pack.pattern_insight && (
-                <p className="flex gap-1.5 break-words text-[13px] leading-snug text-foreground">
-                  <BarChart3 size={13} className="mt-0.5 flex-shrink-0 text-cyan-300" aria-hidden />
-                  <span className="min-w-0">{habit.ai_starter_pack.pattern_insight}</span>
-                </p>
-              )}
-              {habit.ai_starter_pack.how_to_succeed && (
-                <p className="flex gap-1.5 break-words text-[13px] leading-snug text-foreground">
-                  <Check size={13} className="mt-0.5 flex-shrink-0 text-emerald-300" aria-hidden />
-                  <span className="min-w-0">{habit.ai_starter_pack.how_to_succeed}</span>
-                </p>
-              )}
-              {habit.ai_starter_pack.best_time && (
-                <p className="flex gap-1.5 break-words text-[13px] leading-snug text-foreground">
-                  <Clock size={13} className="mt-0.5 flex-shrink-0 text-gold" aria-hidden />
-                  <span className="min-w-0">Best time: {habit.ai_starter_pack.best_time}</span>
-                </p>
-              )}
-            </div>
-            <button type="button" onClick={(e) => { e.stopPropagation(); onDismissAi(habitId) }}
-              className="icon-btn -mr-1.5 -mt-1.5"
-              aria-label="Close AI tips">
-              <X size={18} aria-hidden />
-            </button>
-          </div>
-
-          {(habit.ai_starter_pack.related_habits?.length ?? 0) > 0 && (
-            <div className="space-y-2 border-t border-white/[0.08] pt-2">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-cyan-300">Stack with these</p>
-              {habit.ai_starter_pack.related_habits!.map((r, i) => (
-                <div key={i} className="surface-inset flex items-center gap-2.5 p-2 pl-3">
-                  <span className="text-lg" aria-hidden>{r.emoji || '⭐'}</span>
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate text-[13px] font-semibold text-foreground">{r.name}</p>
-                    <p className="truncate text-[11px] text-muted-foreground">
-                      {r.type === 'simple' ? 'Yes/No · daily'
-                        : r.type === 'counter' ? `${r.target_value ?? '?'} ${r.unit ?? ''} · daily`
-                        : `${r.time_target_mins ?? '?'} min · daily`}
-                    </p>
-                  </div>
-                  <button type="button" onClick={(e) => { e.stopPropagation(); onAddRelated(r) }}
-                    aria-label={`Add ${r.name}`}
-                    className="btn btn-teal btn-sm min-h-[44px] flex-shrink-0">
-                    <Plus size={14} aria-hidden /> Add
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-    </article>
-  )
-})
-
-function MenuItem({ icon, label, onClick, danger }: {
-  icon: React.ReactNode; label: string; onClick: () => void; danger?: boolean
-}) {
-  return (
-    <button type="button" role="menuitem" onClick={onClick}
-      className={cn(
-        'flex min-h-[44px] w-full items-center gap-3 px-3.5 text-left text-sm transition-colors',
-        danger ? 'text-red-400 active:bg-red-500/15' : 'text-foreground active:bg-white/10'
-      )}>
-      {icon}{label}
-    </button>
+    </Sheet>
   )
 }
 

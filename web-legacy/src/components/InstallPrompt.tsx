@@ -29,8 +29,12 @@ function isIOSSafari() {
 
 function recentlyDismissed() {
   if (typeof window === 'undefined') return false
-  const ts = Number(window.localStorage.getItem(DISMISS_KEY) ?? 0)
-  return ts > 0 && Date.now() - ts < COOLDOWN_MS
+  try {
+    const ts = Number(window.localStorage.getItem(DISMISS_KEY) ?? 0)
+    return ts > 0 && Date.now() - ts < COOLDOWN_MS
+  } catch {
+    return false // storage blocked (private mode)
+  }
 }
 
 export default function InstallPrompt() {
@@ -65,10 +69,15 @@ export default function InstallPrompt() {
 
   const install = async () => {
     if (!bip) return
-    await bip.prompt()
-    const choice = await bip.userChoice
-    if (choice.outcome === 'accepted') setOpen(false)
-    else dismiss()
+    try {
+      await bip.prompt()
+      const choice = await bip.userChoice
+      if (choice.outcome === 'accepted') setOpen(false)
+      else dismiss()
+    } catch {
+      // prompt() can only be used once; treat a failure as "not now".
+      dismiss()
+    }
     setBip(null)
   }
 

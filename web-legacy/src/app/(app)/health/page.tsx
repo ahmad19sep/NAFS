@@ -2,11 +2,11 @@
 
 export const dynamic = 'force-dynamic'
 
-import { useState, useEffect, useMemo, useCallback, type ReactNode } from 'react'
+import { useState, useEffect, useMemo, useCallback, useRef, type ReactNode } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { cn, todayString } from '@/lib/utils'
-import { Droplet, Footprints, Moon, Sun, Dumbbell, Scale, Ruler, Plus, Minus, X, Trash2, Sparkles, RefreshCw, Check, HeartPulse } from 'lucide-react'
+import { Droplet, Footprints, Moon, Sun, Dumbbell, Scale, Ruler, Plus, Minus, X, Trash2, Sparkles, RefreshCw, Check, HeartPulse, Loader2 } from 'lucide-react'
 import HistoryTeaserCard from '@/components/HistoryTeaserCard'
 import { computeHealthHistory } from '@/lib/history'
 import { computeBMI } from '@/lib/bmi'
@@ -23,6 +23,10 @@ import PageHeader from '@/components/ui/PageHeader'
 import EmptyState from '@/components/ui/EmptyState'
 import Sheet from '@/components/ui/Sheet'
 import { Skeleton, SkeletonCard } from '@/components/ui/Skeleton'
+import ProgressRing from '@/components/ui/ProgressRing'
+import { toast } from '@/components/ui/Toast'
+import { haptic } from '@/components/ui/haptic'
+import WeekCard from './WeekCard'
 
 // ============================================================
 // Page
@@ -92,6 +96,14 @@ export default function HealthPage() {
   const [logId, setLogId] = useState<string | null>(null)
   const [loadedAt, setLoadedAt] = useState<string | null>(null)
   const [conflict, setConflict] = useState(false)
+
+  // Latest settings, for actions that run later (Undo in a toast).
+  const extrasConfigRef = useRef<CustomMetric[]>([])
+  const hiddenDefaultsRef = useRef<string[]>([])
+  useEffect(() => {
+    extrasConfigRef.current = extrasConfig
+    hiddenDefaultsRef.current = hiddenDefaults
+  }, [extrasConfig, hiddenDefaults])
 
   useEffect(() => {
     async function load() {
@@ -262,29 +274,50 @@ export default function HealthPage() {
       linked_habit_ids: [],
     })
     setAdding(null)
-    if (!error) setAddedKeys((s) => new Set(s).add(key))
+    if (error) { toast.error('Could not add the goal', { description: 'Check your connection and try again.' }); return }
+    setAddedKeys((s) => new Set(s).add(key))
+    toast.success('Goal added', { description: g.title })
   }
 
   async function addSuggestedHabit(h: AiHealthRec['suggested_habits'][number], key: string) {
     setAdding(key)
-    const res = await fetch('/api/habits', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        userId,
-        name: h.name,
-        emoji: h.emoji || '⭐',
-        type: h.type,
-        target_value: h.target_value ?? 1,
-        unit: h.unit ?? '',
-        time_target_mins: h.time_target_mins ?? 0,
-        category: 'health',
-        score_weight: 2,
-        schedule_kind: 'daily',
-      }),
-    })
+    let ok = false
+    try {
+      const res = await fetch('/api/habits', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          userId,
+          name: h.name,
+          emoji: h.emoji || '⭐',
+          type: h.type,
+          target_value: h.target_value ?? 1,
+          unit: h.unit ?? '',
+          time_target_mins: h.time_target_mins ?? 0,
+          category: 'health',
+          score_weight: 2,
+          schedule_kind: 'daily',
+        }),
+      })
+      ok = res.ok
+    } catch {
+      ok = false
+    }
     setAdding(null)
-    if (res.ok) setAddedKeys((s) => new Set(s).add(key))
+    if (!ok) { toast.error('Could not add the habit', { description: 'Check your connection and try again.' }); return }
+    setAddedKeys((s) => new Set(s).add(key))
+    toast.success('Habit added', { description: h.name })
+  }
+
+  /** Saves a profile setting; resolves false when the write failed. */
+  async function saveProfileSetting(patch: { health_extras_config?: CustomMetric[]; health_defaults_hidden?: string[] }): Promise<boolean> {
+    if (!userId) return false
+    try {
+      const { error } = await supabase.from('users').update(patch).eq('id', userId)
+      return !error
+    } catch {
+      return false
+    }
   }
 
   async function addCustomMetric() {
@@ -298,27 +331,56 @@ export default function HealthPage() {
             : newMetricTarget ? Number(newMetricTarget) : null,
       unit: newMetricType === 'boolean' ? null : newMetricUnit.trim() || null,
     }
+    const previous = extrasConfig
     const next = [...extrasConfig, m]
     setExtrasConfig(next)
-    if (userId) {
-      await supabase.from('users').update({ health_extras_config: next }).eq('id', userId)
-    }
     setShowAddMetric(false)
     setNewMetricName(''); setNewMetricEmoji('💊')
     setNewMetricType('boolean'); setNewMetricTarget(''); setNewMetricUnit('')
+    if (await saveProfileSetting({ health_extras_config: next })) {
+      toast.success('Metric added', { description: m.name })
+    } else {
+      setExtrasConfig(previous)
+      toast.error('Could not add the metric', { description: 'Check your connection and try again.' })
+    }
   }
 
   async function removeCustomMetric(id: string) {
-    if (!confirm('Remove this metric? Past data is kept in history.')) return
-    const next = extrasConfig.filter((m) => m.id !== id)
+    const previous = extrasConfig
+    const metric = previous.find((m) => m.id === id)
+    if (!metric) return
+    const index = previous.indexOf(metric)
+    const previousValue = extrasValues[id]
+    const next = previous.filter((m) => m.id !== id)
     setExtrasConfig(next)
-    if (userId) {
-      await supabase.from('users').update({ health_extras_config: next }).eq('id', userId)
-    }
     // Clear today's value too
-    const v = { ...extrasValues }
-    delete v[id]
-    setExtrasValues(v)
+    setExtrasValues((v) => { const copy = { ...v }; delete copy[id]; return copy })
+
+    if (!(await saveProfileSetting({ health_extras_config: next }))) {
+      setExtrasConfig(previous)
+      if (previousValue !== undefined) setExtrasValues((v) => ({ ...v, [id]: previousValue }))
+      toast.error('Could not remove the metric', { description: 'Check your connection and try again.' })
+      return
+    }
+    toast({
+      title: `${metric.name} removed`,
+      description: 'Past data is kept in history.',
+      action: {
+        label: 'Undo',
+        onClick: async () => {
+          const current = extrasConfigRef.current
+          if (current.some((m) => m.id === id)) return
+          const restored = [...current]
+          restored.splice(Math.min(index, restored.length), 0, metric)
+          setExtrasConfig(restored)
+          if (previousValue !== undefined) setExtrasValues((v) => ({ ...v, [id]: previousValue }))
+          if (!(await saveProfileSetting({ health_extras_config: restored }))) {
+            setExtrasConfig(current)
+            toast.error('Could not restore the metric')
+          }
+        },
+      },
+    })
   }
 
   function updateExtra(id: string, value: number | boolean | null) {
@@ -326,18 +388,28 @@ export default function HealthPage() {
   }
 
   async function hideDefault(id: string, label: string) {
-    if (!confirm(`Remove "${label}"? You can add it back anytime with + Add metric. Past data is kept.`)) return
-    const next = Array.from(new Set([...hiddenDefaults, id]))
+    const previous = hiddenDefaults
+    const next = Array.from(new Set([...previous, id]))
     setHiddenDefaults(next)
-    if (userId) {
-      await supabase.from('users').update({ health_defaults_hidden: next }).eq('id', userId)
+    if (!(await saveProfileSetting({ health_defaults_hidden: next }))) {
+      setHiddenDefaults(previous)
+      toast.error(`Could not hide ${label.toLowerCase()}`, { description: 'Check your connection and try again.' })
+      return
     }
+    toast({
+      title: `${label} hidden`,
+      description: 'Add it back any time from Add metric. Past data is kept.',
+      action: { label: 'Undo', onClick: () => { unhideDefault(id) } },
+    })
   }
   async function unhideDefault(id: string) {
-    const next = hiddenDefaults.filter((x) => x !== id)
+    const previous = hiddenDefaultsRef.current
+    if (!previous.includes(id)) return
+    const next = previous.filter((x) => x !== id)
     setHiddenDefaults(next)
-    if (userId) {
-      await supabase.from('users').update({ health_defaults_hidden: next }).eq('id', userId)
+    if (!(await saveProfileSetting({ health_defaults_hidden: next }))) {
+      setHiddenDefaults(previous)
+      toast.error('Could not add it back', { description: 'Check your connection and try again.' })
     }
   }
   const isHidden = (id: string) => hiddenDefaults.includes(id)
@@ -400,7 +472,7 @@ export default function HealthPage() {
     if (outcome.kind !== 'saved') {
       setSaving(false)
       if (outcome.kind === 'conflict') setConflict(true)
-      else alert('Could not save. Please try again.')
+      else { haptic('error'); toast.error('Could not save', { description: 'Nothing was lost. Check your connection and try again.' }) }
       return
     }
     saved = data
@@ -416,6 +488,8 @@ export default function HealthPage() {
     }
 
     setSaving(false)
+    haptic('success')
+    toast.success('Health log saved', { description: `${progress.done} of ${progress.total} tracked today.` })
     router.push('/dashboard')
   }
 
@@ -505,7 +579,7 @@ export default function HealthPage() {
                 <p className="text-sm">
                   <span className="text-muted-foreground">BMI · </span>
                   <span className="font-bold tabular-nums">{previewBmi.value}</span>
-                  <span className="ml-1.5 font-semibold">{previewBmi.emoji} {previewBmi.label}</span>
+                  <span className={cn('ml-1.5 font-semibold', TONE_TEXT[previewBmi.tone])}>{previewBmi.label}</span>
                 </p>
               </div>
             )}
@@ -565,17 +639,29 @@ export default function HealthPage() {
     <div className="page-shell page-stack">
       <PageHeader title="Health" subtitle={dateLabel} />
 
-      {/* Today's logging progress */}
-      <section className="nafs-card px-4 py-3.5" aria-label="Logged today">
-        <div className="flex items-baseline justify-between gap-3">
-          <p className="section-header">Logged today</p>
-          <p className="text-sm tabular-nums text-muted-foreground">
-            <span className="text-base font-bold text-foreground">{tracked}</span>/{total} logged today
-          </p>
-        </div>
-        <div className="progress-track mt-2.5" role="progressbar"
-          aria-valuemin={0} aria-valuemax={total} aria-valuenow={tracked}>
-          <div className="progress-fill" style={{ width: `${trackedPct}%` }} />
+      {/* Today at a glance: how much is logged, and which parts */}
+      <section className="nafs-card flex items-center gap-4 p-4 sm:p-5" aria-label="Logged today">
+        <ProgressRing value={tracked} max={Math.max(total, 1)} size={76}
+          color={tracked === total && total > 0 ? '#34d399' : '#C9A227'}
+          label={`${tracked} of ${total} logged today`}>
+          <span className="stat-value text-[22px]">{tracked}<span className="text-sm font-medium text-muted-foreground">/{total}</span></span>
+        </ProgressRing>
+        <div className="min-w-0 flex-1">
+          <h2 className="section-title">
+            {tracked === 0 ? 'Nothing logged yet'
+              : tracked === total ? 'Everything logged'
+              : `${total - tracked} left to log`}
+          </h2>
+          <p className="mt-0.5 text-[13px] text-muted-foreground">{trackedPct}% of today tracked</p>
+          <ul className="mt-2.5 flex flex-wrap gap-1.5" aria-label="Tracked categories">
+            {progress.categories.map((c) => (
+              <li key={c.id} className={cn('badge max-w-full', c.done && 'badge-green')}>
+                {c.done && <Check size={11} strokeWidth={3} aria-hidden />}
+                <span className="truncate">{c.label}</span>
+                <span className="sr-only">{c.done ? ' logged' : ' not logged'}</span>
+              </li>
+            ))}
+          </ul>
         </div>
       </section>
 
@@ -597,46 +683,48 @@ export default function HealthPage() {
         </div>
       )}
 
-      <div className={cn(bmi ? 'page-grid-2' : 'grid')}>
-        {/* BMI banner */}
-        {bmi && (
-          <div className={cn('flex min-w-0 items-center gap-3.5 rounded-2xl border p-4', TONE_BOX[bmi.tone])}>
-            <div className={cn(
-              'flex h-14 w-14 flex-shrink-0 items-center justify-center rounded-2xl border text-3xl',
-              TONE_TILE[bmi.tone]
-            )} aria-hidden>{bmi.emoji}</div>
-            <div className="min-w-0 flex-1">
-              <p className="truncate text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                BMI · {profileWeight}kg / {heightCm}cm
-                {sleptMins > 0 && ` · slept ${formatDuration(sleptMins)}`}
-              </p>
-              <div className="flex items-baseline gap-2">
-                <p className={cn('text-3xl font-bold tabular-nums', TONE_TEXT[bmi.tone])}>{bmi.value}</p>
-                <p className="truncate text-sm font-bold text-foreground">{bmi.label}</p>
-              </div>
-              <p className="mt-0.5 text-xs text-muted-foreground">Healthy range: 18.5 – 24.9</p>
-            </div>
-            <button type="button"
-              onClick={() => {
-                setSetupHeight(String(heightCm ?? ''))
-                setSetupWeight(String(profileWeight ?? ''))
-                setShowSetup(true)
-              }}
-              aria-label="Edit height and weight"
-              className="icon-btn icon-btn-solid">
-              <Ruler size={18} aria-hidden />
-            </button>
-          </div>
-        )}
+      <div className="page-grid-2 md:items-start">
+        <WeekCard logs={history30} today={today} />
 
-        {/* History teaser */}
-        <HistoryTeaserCard
-          days={history}
-          title="Health history"
-          href="/history?tab=health"
-          emoji="❤️"
-          accent="red"
-        />
+        <div className="page-stack min-w-0">
+          {/* BMI: the number, and where it sits on the scale */}
+          {bmi && (
+            <section className="nafs-card p-4 sm:p-5" aria-label="Body mass index">
+              <div className="flex items-start gap-3">
+                <div className="min-w-0 flex-1">
+                  <p className="section-header">BMI</p>
+                  <div className="mt-1.5 flex items-baseline gap-2">
+                    <p className="stat-value text-3xl">{bmi.value}</p>
+                    <p className={cn('truncate text-sm font-semibold', TONE_TEXT[bmi.tone])}>{bmi.label}</p>
+                  </div>
+                  <p className="mt-1 truncate text-xs tabular-nums text-muted-foreground">
+                    {profileWeight} kg · {heightCm} cm
+                  </p>
+                </div>
+                <button type="button"
+                  onClick={() => {
+                    setSetupHeight(String(heightCm ?? ''))
+                    setSetupWeight(String(profileWeight ?? ''))
+                    setShowSetup(true)
+                  }}
+                  aria-label="Edit height and weight"
+                  className="icon-btn icon-btn-solid -mr-1 -mt-1">
+                  <Ruler size={18} aria-hidden />
+                </button>
+              </div>
+              <BmiScale value={bmi.value} />
+            </section>
+          )}
+
+          {/* History teaser */}
+          <HistoryTeaserCard
+            days={history}
+            title="Health history"
+            href="/history?tab=health"
+            emoji="❤️"
+            accent="red"
+          />
+        </div>
       </div>
 
       {/* AI Health recommendation */}
@@ -966,7 +1054,9 @@ export default function HealthPage() {
       <div className="sticky bottom-dock z-20 rounded-2xl shadow-[0_10px_28px_rgba(0,0,0,0.5)] md:w-72 md:self-end">
         <button type="button" onClick={save} disabled={saving} aria-busy={saving}
           className="btn btn-gold btn-lg btn-block">
-          {saving ? 'Saving…' : 'Save health log'}
+          {saving
+            ? <><Loader2 size={18} className="animate-spin" aria-hidden /> Saving…</>
+            : <><Check size={18} aria-hidden /> Save health log</>}
         </button>
       </div>
 
@@ -1048,17 +1138,50 @@ const TONE_BOX: Record<Tone, string> = {
   orange: 'border-orange-500/30 bg-orange-500/10',
   red: 'border-red-500/30 bg-red-500/10',
 }
-const TONE_TILE: Record<Tone, string> = {
-  emerald: 'border-emerald-500/30 bg-emerald-500/15',
-  gold: 'border-gold/30 bg-gold/15',
-  orange: 'border-orange-500/30 bg-orange-500/15',
-  red: 'border-red-500/30 bg-red-500/15',
-}
 const TONE_TEXT: Record<Tone, string> = {
   emerald: 'text-emerald-400',
   gold: 'text-gold',
   orange: 'text-orange-400',
   red: 'text-red-400',
+}
+
+// ============================================================
+// BMI scale: four labelled bands with a marker at the current value
+// ============================================================
+const BMI_MIN = 15
+const BMI_MAX = 35
+const BMI_BANDS = [
+  { label: 'Under', to: 18.5, bar: 'bg-orange-400/70' },
+  { label: 'Healthy', to: 25, bar: 'bg-emerald-400/80' },
+  { label: 'Over', to: 30, bar: 'bg-gold/80' },
+  { label: 'Obese', to: BMI_MAX, bar: 'bg-red-400/70' },
+] as const
+
+function BmiScale({ value }: { value: number }) {
+  const pct = Math.min(100, Math.max(0, ((value - BMI_MIN) / (BMI_MAX - BMI_MIN)) * 100))
+  let from: number = BMI_MIN
+  return (
+    <div className="mt-4" aria-hidden>
+      <div className="relative">
+        <div className="flex h-2 gap-0.5 overflow-hidden rounded-full">
+          {BMI_BANDS.map((b) => {
+            const width = ((b.to - from) / (BMI_MAX - BMI_MIN)) * 100
+            from = b.to
+            return <span key={b.label} className={b.bar} style={{ width: `${width}%` }} />
+          })}
+        </div>
+        <span className="absolute top-1/2 h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-[3px] border-[hsl(var(--card))] bg-foreground shadow"
+          style={{ left: `${pct}%` }} />
+      </div>
+      <div className="mt-1.5 flex text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+        <span className="truncate" style={{ width: '17.5%' }}>Under</span>
+        <span className="truncate" style={{ width: '32.5%' }}>Healthy</span>
+        <span className="truncate" style={{ width: '25%' }}>Over</span>
+        <span className="truncate" style={{ width: '25%' }}>Obese</span>
+      </div>
+      <p className="mt-1.5 text-xs text-muted-foreground">Healthy range 18.5 – 24.9</p>
+    </div>
+  )
 }
 
 // ============================================================

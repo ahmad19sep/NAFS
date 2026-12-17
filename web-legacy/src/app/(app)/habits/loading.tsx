@@ -11,13 +11,13 @@ export default function HabitsLoading() {
         <Skeleton className="h-11 w-24 rounded-xl" />
       </div>
       <div className="page-grid-2 items-start">
-        <div className="nafs-card space-y-3 p-4">
-          <div className="flex items-center justify-between">
-            <Skeleton className="h-4 w-40" />
-            <Skeleton className="h-6 w-12" />
+        <div className="nafs-card flex items-center gap-4 p-4">
+          <div className="skeleton h-[76px] w-[76px] flex-shrink-0 rounded-full" />
+          <div className="min-w-0 flex-1 space-y-2.5">
+            <div className="skeleton h-3 w-20 opacity-70" />
+            <div className="skeleton h-5 w-32" />
+            <div className="skeleton h-3 w-40 opacity-70" />
           </div>
-          <Skeleton className="h-1.5 w-full rounded-full" />
-          <Skeleton className="h-3 w-32 opacity-70" />
         </div>
         <Skeleton className="h-28 w-full rounded-2xl" />
       </div>

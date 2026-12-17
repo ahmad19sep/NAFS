@@ -46,6 +46,11 @@
     --sidebar-w: 0px;
 
     --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+    /* iOS-sheet style curve for things that slide off screen */
+    --ease-spring: cubic-bezier(0.32, 0.72, 0, 1);
+    /* Height hidden by the on-screen keyboard. Written by PwaBootstrap from
+       visualViewport; 0 when the keyboard is closed. */
+    --kb: 0px;
   }
 
   @media (min-width: 1024px) {
@@ -91,6 +96,9 @@
     text-size-adjust: 100%;
     height: 100%;
     color-scheme: dark;
+    /* The root scroller owns the bounce: no rubber-band, no flash of the
+       browser canvas behind the page. Pull-to-refresh is drawn by the app. */
+    overscroll-behavior-y: none;
   }
 
   body {
@@ -138,9 +146,13 @@
   button, a, [role='button'], input, label, select, textarea {
     touch-action: manipulation;
   }
-  button, a, [role='button'] {
+  button, a, [role='button'], [role='tab'], summary, label {
     -webkit-user-select: none;
     user-select: none;
+    -webkit-touch-callout: none;
+  }
+  img, svg {
+    -webkit-user-drag: none;
     -webkit-touch-callout: none;
   }
 
@@ -446,11 +458,22 @@
   .modal-overlay {
     @apply fixed inset-0 z-[60] flex justify-center bg-black/70;
     overscroll-behavior: contain;
-    padding-bottom: calc(var(--safe-bottom) + 96px);
+    /* Above the dock, or above the keyboard when it is open */
+    padding-bottom: max(calc(var(--safe-bottom) + 96px), var(--kb, 0px));
     animation: nafs-fade 0.18s ease-out both;
   }
   @media (min-width: 640px) {
-    .modal-overlay { padding: 1.5rem; }
+    .modal-overlay {
+      padding: 1.5rem;
+      padding-bottom: max(1.5rem, var(--kb, 0px));
+    }
+  }
+  /* <Sheet> exit: the overlay fades while the panel slides away */
+  .modal-overlay[data-state='closing'] {
+    animation: none;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.22s ease-out;
   }
   @media (min-width: 1024px) {
     /* Centre dialogs over the content column, not under the sidebar */
@@ -462,7 +485,7 @@
     @apply w-full max-w-md overflow-hidden rounded-t-3xl border-t border-white/10 sm:rounded-3xl sm:border;
     background: hsl(var(--popover));
     max-height: calc(100vh - var(--safe-bottom) - var(--safe-top) - 112px);
-    max-height: calc(100dvh - var(--safe-bottom) - var(--safe-top) - 112px);
+    max-height: calc(100dvh - var(--safe-top) - 16px - max(calc(var(--safe-bottom) + 96px), var(--kb, 0px)));
     overscroll-behavior: contain;
     box-shadow: 0 -12px 40px rgba(0, 0, 0, 0.45);
     animation: nafs-sheet 0.28s var(--ease-out) backwards;
@@ -470,9 +493,20 @@
   @media (min-width: 640px) {
     .modal-sheet {
       max-height: min(90vh, 760px);
-      max-height: min(90dvh, 760px);
+      max-height: min(calc(100dvh - 1.5rem - max(1.5rem, var(--kb, 0px))), 760px);
     }
   }
+  .modal-sheet:focus { outline: none; }
+  .modal-sheet[data-state='closing'] {
+    animation: none;
+    transform: translateY(calc(100% + 120px));
+    transition: transform 0.24s var(--ease-spring);
+  }
+  @media (min-width: 640px) {
+    .modal-sheet[data-state='closing'] { transform: scale(0.97); }
+  }
+  /* Drag zone of a <Sheet> (handle + header) */
+  .sheet-grab { touch-action: none; }
   .modal-sheet-scroll {
     @apply overflow-y-auto;
     max-height: inherit;
@@ -538,6 +572,128 @@
   }
 
   .divider { @apply h-px w-full bg-white/[0.08]; }
+
+  /* ================= App shell ================= */
+
+  /* Keeps scrolled content from running under the clock / Dynamic Island.
+     Zero height wherever there is no top inset. */
+  .statusbar-scrim {
+    @apply pointer-events-none fixed inset-x-0 top-0 z-40;
+    height: var(--safe-top);
+    background: hsl(var(--background) / 0.94);
+  }
+
+  /* Route enter. Opacity only: a transform here would trap every
+     position:fixed descendant (sheets, floating buttons) while it runs. */
+  .route-enter {
+    animation: nafs-fade 0.2s ease-out backwards;
+  }
+
+  /* ---- Toasts (components/ui/Toast) ---- */
+  .toast-viewport {
+    @apply pointer-events-none fixed z-[70] flex flex-col items-center gap-2;
+    left: calc(var(--sidebar-w) + var(--safe-left) + 0.75rem);
+    right: calc(var(--safe-right) + 0.75rem);
+    bottom: max(calc(var(--safe-bottom) + var(--dock-space) + 0.75rem), calc(var(--kb, 0px) + 0.75rem));
+  }
+  .toast-viewport[data-nodock='true'] {
+    left: calc(var(--safe-left) + 0.75rem);
+    bottom: max(calc(var(--safe-bottom) + 0.75rem), calc(var(--kb, 0px) + 0.75rem));
+  }
+  .toast {
+    @apply pointer-events-auto flex min-h-[52px] w-full max-w-md items-center gap-3 rounded-2xl border border-white/[0.12] py-2 pl-4 pr-2;
+    background: hsl(var(--popover));
+    background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.03));
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.5), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    animation: nafs-toast-in 0.26s var(--ease-out) backwards;
+    transition: transform 0.2s var(--ease-out), opacity 0.18s ease-out;
+  }
+  .toast[data-leaving='true'] {
+    opacity: 0;
+    transform: translateY(10px) scale(0.98);
+    pointer-events: none;
+  }
+  .toast-title { @apply text-sm font-semibold leading-snug text-foreground; }
+  .toast-desc { @apply mt-0.5 text-[13px] leading-snug text-muted-foreground; }
+  .toast-action {
+    @apply inline-flex min-h-[44px] flex-shrink-0 items-center rounded-xl px-3 text-sm font-semibold text-gold;
+    transition: background-color 0.15s ease;
+  }
+  .toast-action:active { background-color: rgba(201, 162, 39, 0.14); }
+
+  /* ---- Swipe row (components/ui/SwipeRow) ---- */
+  .swipe-row {
+    @apply relative overflow-hidden;
+    touch-action: pan-y;
+  }
+  .swipe-row-content { @apply relative; will-change: auto; }
+  .swipe-row-action {
+    @apply absolute inset-y-0 flex items-center overflow-hidden text-[13px] font-semibold;
+    width: 0;
+    background: rgba(255, 255, 255, 0.1);
+    color: hsl(var(--foreground));
+    transition: background-color 0.12s ease;
+  }
+  .swipe-row-action > span {
+    @apply flex flex-shrink-0 items-center gap-2 whitespace-nowrap px-5;
+    transition: transform 0.15s var(--ease-out);
+  }
+  .swipe-row-start { @apply left-0 justify-start; }
+  .swipe-row-end { @apply right-0 justify-end; }
+  .swipe-row-action[data-tone='green'] { background: rgba(16, 185, 129, 0.2); color: #6ee7b7; }
+  .swipe-row-action[data-tone='gold'] { background: rgba(201, 162, 39, 0.2); color: #E0BC45; }
+  .swipe-row-action[data-tone='red'] { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+  .swipe-row-action[data-armed='true'][data-tone='green'] { background: #059669; color: #fff; }
+  .swipe-row-action[data-armed='true'][data-tone='gold'] { background: #C9A227; color: #0b1a2b; }
+  .swipe-row-action[data-armed='true'][data-tone='red'] { background: #dc2626; color: #fff; }
+  .swipe-row-action[data-armed='true'][data-tone='neutral'] { background: rgba(255, 255, 255, 0.22); }
+  .swipe-row-action[data-armed='true'] > span { transform: scale(1.08); }
+  /* Pointer / keyboard / screen-reader route to the same actions */
+  .swipe-row-fallback {
+    @apply absolute right-2 top-1/2 z-[1] flex -translate-y-1/2 items-center gap-0.5 rounded-xl border border-white/10 p-0.5 opacity-0;
+    background: hsl(var(--popover));
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+    pointer-events: none;
+    transition: opacity 0.12s ease;
+  }
+  .swipe-row:focus-within > .swipe-row-fallback {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  @media (hover: hover) and (pointer: fine) {
+    .swipe-row:hover > .swipe-row-fallback {
+      opacity: 1;
+      pointer-events: auto;
+    }
+  }
+
+  /* ---- Pull to refresh indicator (components/ui/PullToRefresh) ---- */
+  .ptr-indicator {
+    @apply pointer-events-none fixed z-[45] flex h-9 w-9 items-center justify-center rounded-full border border-white/[0.12] text-gold;
+    top: calc(var(--safe-top) + 0.25rem);
+    left: calc(50% + var(--sidebar-w) / 2 - 1.125rem);
+    background: hsl(var(--popover));
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+    opacity: 0;
+    transform: translateY(-3.5rem);
+  }
+  .ptr-indicator[data-settling='true'] {
+    transition: transform 0.24s var(--ease-out), opacity 0.2s ease-out;
+  }
+
+  /* ---- More sheet tiles (BottomNav) ---- */
+  .nav-tile {
+    @apply flex min-h-[76px] min-w-0 flex-col items-center gap-1.5 rounded-2xl px-1 py-2 text-center text-[11px] font-medium leading-tight text-muted-foreground;
+    transition: background-color 0.12s ease, transform 0.12s var(--ease-out), color 0.12s ease;
+  }
+  .nav-tile:active { transform: scale(0.95); background-color: rgba(255, 255, 255, 0.06); }
+  .nav-tile[aria-current='page'] { @apply text-gold; }
+  @media (hover: hover) {
+    .nav-tile:hover { background-color: rgba(255, 255, 255, 0.05); color: hsl(var(--foreground)); }
+  }
 
   /* ================= Existing brand pieces ================= */
 
@@ -605,6 +761,10 @@
   }
   .anim-fade {
     animation: nafs-fade 0.25s ease-out backwards;
+  }
+  /* Small scale-in for badges, checkmarks, counters that just changed */
+  .anim-pop {
+    animation: nafs-pop 0.28s var(--ease-out) backwards;
   }
   .anim-d1 { animation-delay: 0.04s; }
   .anim-d2 { animation-delay: 0.08s; }
@@ -724,6 +884,14 @@
   from { transform: translateY(24px); opacity: 0; }
   to { transform: translateY(0); opacity: 1; }
 }
+@keyframes nafs-toast-in {
+  from { transform: translateY(16px) scale(0.97); opacity: 0; }
+  to { transform: translateY(0) scale(1); opacity: 1; }
+}
+@keyframes nafs-pop {
+  from { transform: scale(0.8); opacity: 0; }
+  to { transform: scale(1); opacity: 1; }
+}
 @keyframes nafs-pulse {
   0%, 100% { opacity: 1; }
   50% { opacity: 0.45; }
@@ -737,6 +905,23 @@
   select {
     font-size: 16px !important;
   }
+}
+
+/* Installed to the home screen: behave like an app, not a document. Text in
+   content stays selectable only where it is useful (.selectable). */
+@media (display-mode: standalone) {
+  body {
+    -webkit-touch-callout: none;
+  }
+  h1, h2, h3, nav, .section-header, .stat-tile, .list-row, .chip, .badge {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+.selectable, .selectable * {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
 }
 
 /* Respect the system "Reduce Motion" setting */

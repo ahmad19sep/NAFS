@@ -16,15 +16,20 @@ export default function DreamsLoading() {
         <div className="page-stack">
           <div className="nafs-card space-y-4 p-4">
             <div className="skeleton h-3 w-40" />
-            <div className="flex items-center gap-3">
+            <div className="flex items-center justify-between gap-3">
               <div className="skeleton h-12 w-12 flex-shrink-0 rounded-xl" />
-              <div className="flex-1 space-y-2">
-                <div className="skeleton mx-auto h-8 w-16" />
-                <div className="skeleton h-1.5 w-full" />
-              </div>
+              <div className="skeleton h-[124px] w-[124px] flex-shrink-0 rounded-full" />
               <div className="skeleton h-12 w-12 flex-shrink-0 rounded-xl" />
             </div>
+            <div className="flex justify-center gap-2">
+              <div className="skeleton h-11 w-24 rounded-full" />
+              <div className="skeleton h-11 w-24 rounded-full" />
+            </div>
             <div className="skeleton mx-auto h-3 w-48 opacity-70" />
+          </div>
+          <div className="nafs-card space-y-3 p-4">
+            <div className="skeleton h-3 w-24" />
+            <div className="skeleton h-24 w-full opacity-60" />
           </div>
           <div className="grid grid-cols-2 gap-3">
             {[0, 1].map((i) => (

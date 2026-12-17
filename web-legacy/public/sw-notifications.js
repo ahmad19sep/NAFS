@@ -1,5 +1,5 @@
-// Service Worker notification handler (merged into next-pwa's sw.js at build time)
-// This file handles push notification click events
+// Legacy file, kept for reference only: nothing loads it.
+// The live push + notificationclick handlers are in /sw.js (public/sw.js).
 
 self.addEventListener('push', (event) => {
   if (!event.data) return

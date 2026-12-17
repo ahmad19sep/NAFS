@@ -5,19 +5,27 @@ import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import {
   Plus, Camera, Trash2, Pencil, Sparkles, Quote, RefreshCw, X, Check, Flame,
-  Target, Trophy, AlertTriangle, Anchor, Loader2,
+  Target, Trophy, AlertTriangle, Anchor, Loader2, ChevronDown,
 } from 'lucide-react'
 import { cn, todayString } from '@/lib/utils'
 import HistoryTeaserCard from '@/components/HistoryTeaserCard'
 import PageHeader from '@/components/ui/PageHeader'
 import EmptyState from '@/components/ui/EmptyState'
 import Sheet from '@/components/ui/Sheet'
+import SwipeRow, { type SwipeAction } from '@/components/ui/SwipeRow'
+import ProgressRing from '@/components/ui/ProgressRing'
+import { celebrate } from '@/components/ui/Celebration'
+import { useToast } from '@/components/ui/Toast'
+import { haptic } from '@/components/ui/haptic'
 import { computeChallengesHistory } from '@/lib/history'
 import {
   type ChallengeFrequency, FREQUENCY,
   totalUnits, unitsElapsed, hasCheckedThisPeriod,
   periodStreak,
 } from '@/lib/challenges'
+import { usePersistentState } from '../habits/_lib/usePersistentState'
+import { useUndoableDelete } from '../habits/_lib/useUndoableDelete'
+import { firstOfMonth, formatDay, mondayOf, shiftDate, weekdayIndex, WEEKDAY_INITIALS } from '../habits/_lib/dates'
 
 interface SupportingHabit {
   name: string; emoji: string
@@ -31,6 +39,13 @@ interface ChallengeAiStarter {
   daily_anchor: string
   supporting_habits: SupportingHabit[]
   generated_at: string
+}
+
+interface Checkin {
+  date: string
+  completed: boolean
+  photo_url: string | null
+  sadqa_paid: boolean
 }
 
 interface Challenge {
@@ -50,12 +65,7 @@ interface Challenge {
   last_restart_at: string | null
   status: 'active' | 'completed' | 'failed'
   ai_starter_pack: ChallengeAiStarter | null
-  challenge_checkins: {
-    date: string
-    completed: boolean
-    photo_url: string | null
-    sadqa_paid: boolean
-  }[]
+  challenge_checkins: Checkin[]
 }
 
 interface Props {
@@ -63,26 +73,85 @@ interface Props {
   userId: string
 }
 
+/**
+ * Today's check-in as the user last left it. `row: null` means "no check-in
+ * today" (an undone one).
+ */
+interface CheckinPatch {
+  row: { completed: boolean; photo_url: string | null } | null
+  streak: number
+}
+
 /** Local, not-yet-confirmed changes. Dropped as soon as fresh server data lands. */
 interface Optimistic {
-  checkins: Record<string, { completed: boolean; photo_url: string | null; streak: number }>
-  hidden: string[]
+  checkins: Record<string, CheckinPatch>
   aiDismissed: string[]
 }
-const NO_OPTIMISTIC: Optimistic = { checkins: {}, hidden: [], aiDismissed: [] }
+const NO_OPTIMISTIC: Optimistic = { checkins: {}, aiDismissed: [] }
 
 const FREQ_KEYS: ChallengeFrequency[] = ['daily', 'weekly', 'monthly', 'yearly']
-const FREQ_TONE: Record<ChallengeFrequency, { card: string; chip: string; ring: string }> = {
-  daily:   { card: 'from-emerald-500/10 via-white/[0.03] to-transparent border-emerald-400/20', chip: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30', ring: 'ring-emerald-400/30' },
-  weekly:  { card: 'from-cyan-500/10 via-white/[0.03] to-transparent border-cyan-400/20',       chip: 'bg-cyan-500/15 text-cyan-300 border-cyan-400/30',         ring: 'ring-cyan-400/30' },
-  monthly: { card: 'from-violet-500/10 via-white/[0.03] to-transparent border-violet-400/20',   chip: 'bg-violet-500/15 text-violet-300 border-violet-400/30',   ring: 'ring-violet-400/30' },
-  yearly:  { card: 'from-gold/10 via-white/[0.03] to-transparent border-gold/25',                chip: 'bg-gold/15 text-gold border-gold/30',                       ring: 'ring-gold/30' },
+const FREQ_TONE: Record<ChallengeFrequency, { card: string; label: string; ring: string }> = {
+  daily:   { card: 'from-emerald-500/10 via-white/[0.03] to-transparent border-emerald-400/20', label: 'text-emerald-300', ring: '#34d399' },
+  weekly:  { card: 'from-cyan-500/10 via-white/[0.03] to-transparent border-cyan-400/20',       label: 'text-cyan-300',    ring: '#22d3ee' },
+  monthly: { card: 'from-violet-500/10 via-white/[0.03] to-transparent border-violet-400/20',   label: 'text-violet-300',  ring: '#a78bfa' },
+  yearly:  { card: 'from-gold/10 via-white/[0.03] to-transparent border-gold/25',                label: 'text-gold',        ring: '#C9A227' },
 }
+
+const FILTERS = ['all', 'todo', 'done'] as const
+type Filter = typeof FILTERS[number]
+const FILTER_LABEL: Record<Filter, string> = { all: 'All', todo: 'To check in', done: 'Checked in' }
 
 function habitCadence(h: SupportingHabit) {
   return h.type === 'simple' ? 'Yes/No · daily'
     : h.type === 'counter' ? `${h.target_value ?? '?'} ${h.unit ?? ''} · daily`
     : `${h.time_target_mins ?? '?'} min · daily`
+}
+
+// ---------- period history ----------
+type PeriodState = 'done' | 'missed' | 'pending' | 'none'
+interface PeriodCell { start: string; state: PeriodState; current: boolean }
+
+function periodStart(frequency: ChallengeFrequency, date: string): string {
+  if (frequency === 'weekly') return mondayOf(date)
+  if (frequency === 'monthly') return firstOfMonth(date)
+  if (frequency === 'yearly') return `${date.slice(0, 4)}-01-01`
+  return date
+}
+
+/** The last `count` periods, oldest first, padded with 'none' before the challenge began. */
+function recentPeriods(c: Challenge, today: string, count: number): PeriodCell[] {
+  const checkins = c.challenge_checkins ?? []
+  const firstPeriod = periodStart(c.frequency, c.start_date)
+  const cells: PeriodCell[] = []
+  let end = today
+  for (let i = 0; i < count; i++) {
+    const start = periodStart(c.frequency, end)
+    if (start < firstPeriod) {
+      cells.push({ start, state: 'none', current: false })
+    } else {
+      const inRange = checkins.filter((ci) => ci.date >= start && ci.date <= end)
+      const state: PeriodState = inRange.some((ci) => ci.completed) ? 'done'
+        : i === 0 && inRange.length === 0 ? 'pending'
+        : 'missed'
+      cells.push({ start, state, current: i === 0 })
+    }
+    end = shiftDate(start, -1)
+  }
+  return cells.reverse()
+}
+
+/** Periods with at least one completed check-in. */
+function periodsKept(c: Challenge): number {
+  const kept = new Set<string>()
+  for (const ci of c.challenge_checkins ?? []) if (ci.completed) kept.add(periodStart(c.frequency, ci.date))
+  return kept.size
+}
+
+const PERIOD_BAR: Record<PeriodState, string> = {
+  done: 'w-full bg-emerald-400',
+  missed: 'w-full bg-red-400/45',
+  pending: 'w-full bg-gold/15 ring-1 ring-inset ring-gold/60',
+  none: 'w-1.5 bg-white/15',
 }
 
 // ============================================================
@@ -91,8 +160,11 @@ function habitCadence(h: SupportingHabit) {
 export default function ChallengesClient({ challenges, userId }: Props) {
   const router = useRouter()
   const supabase = createClient()
+  const toast = useToast()
   const fileRef = useRef<HTMLInputElement>(null)
   const today = todayString()
+
+  const [filter, setFilter] = usePersistentState<Filter>('nafs:challenges:filter', 'all', FILTERS)
 
   // Create / edit sheet. The form keeps its own state so typing never
   // re-renders the challenge list behind it.
@@ -102,25 +174,34 @@ export default function ChallengesClient({ challenges, userId }: Props) {
   const [checkingIn, setCheckingIn] = useState<string | null>(null)
   const [photoForChallenge, setPhotoForChallenge] = useState<string | null>(null)
   const [uploadingPhoto, setUploadingPhoto] = useState(false)
-  const [actionError, setActionError] = useState<string | null>(null)
 
   // Supporting-habit "Add" feedback
   const [addingHabitKey, setAddingHabitKey] = useState<string | null>(null)
   const [addedHabitKeys, setAddedHabitKeys] = useState<Set<string>>(new Set())
 
+  const refresh = useCallback(() => router.refresh(), [router])
+  const { hidden: deleted, remove } = useUndoableDelete(refresh)
+
   // ---- optimistic layer ----
   const [optimistic, setOptimistic] = useState<Optimistic>(NO_OPTIMISTIC)
   const pendingWrites = useRef(0)
+  const writeChain = useRef<Promise<void>>(Promise.resolve())
   useEffect(() => {
     // Fresh server data arrived and nothing is in flight: it is the truth now.
     if (pendingWrites.current === 0) setOptimistic(NO_OPTIMISTIC)
   }, [challenges])
 
-  /** Run a write; refresh once every in-flight write has settled. */
+  /**
+   * Queue a write. Writes run strictly in order (so an Undo can never land
+   * before the check-in it reverses) and the page refreshes once the queue is
+   * empty.
+   */
   async function track(fn: () => Promise<void>) {
     pendingWrites.current += 1
+    const run = writeChain.current.then(fn)
+    writeChain.current = run.catch(() => {})
     try {
-      await fn()
+      await run
     } finally {
       pendingWrites.current -= 1
       if (pendingWrites.current === 0) router.refresh()
@@ -128,9 +209,9 @@ export default function ChallengesClient({ challenges, userId }: Props) {
   }
 
   const visible = useMemo(() => {
-    const { checkins, hidden, aiDismissed } = optimistic
+    const { checkins, aiDismissed } = optimistic
     return challenges
-      .filter((c) => !hidden.includes(c.id))
+      .filter((c) => !deleted.has(c.id))
       .map((c) => {
         const ci = checkins[c.id]
         const dismissed = aiDismissed.includes(c.id)
@@ -141,14 +222,14 @@ export default function ChallengesClient({ challenges, userId }: Props) {
           ...(ci ? {
             challenge_checkins: [
               ...(c.challenge_checkins ?? []).filter((x) => x.date !== today),
-              { date: today, completed: ci.completed, photo_url: ci.photo_url, sadqa_paid: false },
+              ...(ci.row ? [{ date: today, completed: ci.row.completed, photo_url: ci.row.photo_url, sadqa_paid: false }] : []),
             ],
             current_streak: ci.streak,
             longest_streak: Math.max(c.longest_streak, ci.streak),
           } : {}),
         }
       })
-  }, [challenges, optimistic, today])
+  }, [challenges, optimistic, today, deleted])
 
   const active = useMemo(() => visible.filter((c) => c.status === 'active'), [visible])
   const finished = useMemo(() => visible.filter((c) => c.status === 'completed'), [visible])
@@ -204,7 +285,6 @@ export default function ChallengesClient({ challenges, userId }: Props) {
   const [generatingAiFor, setGeneratingAiFor] = useState<string | null>(null)
   async function generateChallengeStarter(id: string) {
     setGeneratingAiFor(id)
-    setActionError(null)
     try {
       const res = await fetch('/api/ai/challenge-starter', {
         method: 'POST',
@@ -213,12 +293,12 @@ export default function ChallengesClient({ challenges, userId }: Props) {
       })
       if (!res.ok) {
         const b = await res.json().catch(() => ({}))
-        setActionError(b?.error || 'AI tips failed — try again')
+        toast.error('AI tips failed', { description: b?.error || 'Try again in a moment.' })
       } else {
         router.refresh()
       }
     } catch (e: any) {
-      setActionError(e?.message || 'Network error')
+      toast.error('AI tips failed', { description: e?.message || 'Network error' })
     }
     setGeneratingAiFor(null)
   }
@@ -242,17 +322,22 @@ export default function ChallengesClient({ challenges, userId }: Props) {
           schedule_kind: 'daily',
         }),
       })
-      if (res.ok) setAddedHabitKeys((s) => new Set(s).add(key))
-      else setActionError('Could not add that habit — try again')
+      if (res.ok) {
+        setAddedHabitKeys((s) => new Set(s).add(key))
+        haptic('light')
+      } else {
+        toast.error('Could not add that habit')
+      }
     } catch (e: any) {
-      setActionError(e?.message || 'Network error')
+      toast.error('Could not add that habit', { description: e?.message || 'Network error' })
     }
     setAddingHabitKey(null)
     router.refresh()
   }
 
   async function handlePhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0]
+    const input = e.target
+    const file = input.files?.[0]
     if (!file || !checkingIn) return
     setUploadingPhoto(true)
     const ext = file.name.split('.').pop()
@@ -261,18 +346,78 @@ export default function ChallengesClient({ challenges, userId }: Props) {
     if (!error) {
       const { data } = supabase.storage.from('challenge-photos').getPublicUrl(path)
       setPhotoForChallenge(data.publicUrl)
+    } else {
+      setCheckingIn(null)
+      toast.error('Could not upload that photo', { description: 'Check your connection and try again.' })
     }
     setUploadingPhoto(false)
+    // Let the same photo be picked again after a failure.
+    input.value = ''
+  }
+
+  /** Open the camera for one challenge, dropping a photo taken for another. */
+  function capturePhoto(id: string) {
+    if (checkingIn !== id) setPhotoForChallenge(null)
+    setCheckingIn(id)
+    fileRef.current?.click()
+  }
+
+  /** Put today back exactly as it was before a check-in (the Undo of `checkIn`). */
+  function undoCheckIn(before: Challenge) {
+    const prevRow = (before.challenge_checkins ?? []).find((c) => c.date === today) ?? null
+    setOptimistic((o) => ({
+      ...o,
+      checkins: {
+        ...o.checkins,
+        [before.id]: {
+          row: prevRow ? { completed: prevRow.completed, photo_url: prevRow.photo_url } : null,
+          streak: before.current_streak,
+        },
+      },
+    }))
+    void track(async () => {
+      try {
+        if (prevRow) {
+          const { error } = await supabase.from('challenge_checkins').upsert({
+            challenge_id: before.id,
+            date: today,
+            completed: prevRow.completed,
+            photo_url: prevRow.photo_url,
+          }, { onConflict: 'challenge_id,date' })
+          if (error) throw error
+        } else {
+          const { error } = await supabase.from('challenge_checkins').delete()
+            .eq('challenge_id', before.id).eq('date', today)
+          if (error) throw error
+        }
+        const { error: e2 } = await supabase.from('challenges').update({
+          current_streak: before.current_streak,
+          longest_streak: before.longest_streak,
+          status: before.status,
+        }).eq('id', before.id)
+        if (e2) throw e2
+      } catch {
+        setOptimistic((o) => {
+          const rest = { ...o.checkins }
+          delete rest[before.id]
+          return { ...o, checkins: rest }
+        })
+        toast.error('Could not undo that check-in', { description: 'Check your connection and try again.' })
+      }
+    })
   }
 
   async function checkIn(challenge: Challenge, completed: boolean) {
-    if (completed && challenge.requires_photo && !photoForChallenge) {
-      setCheckingIn(challenge.id)
-      fileRef.current?.click()
+    // A proof photo belongs to the challenge it was taken for, never to
+    // whichever card is tapped next.
+    const mine = checkingIn === challenge.id
+    const ownPhoto = mine ? photoForChallenge : null
+    if (completed && challenge.requires_photo && !ownPhoto) {
+      capturePhoto(challenge.id)
       return
     }
 
-    const photo = completed ? photoForChallenge : null
+    const photo = completed ? ownPhoto : null
     const prevPhoto = photoForChallenge
     const prevCheckingIn = checkingIn
 
@@ -291,13 +436,32 @@ export default function ChallengesClient({ challenges, userId }: Props) {
     const isComplete = elapsed >= totalU
 
     // Show the result immediately; the two writes follow.
-    setActionError(null)
+    // The check-in that finishes the whole list is the one worth confetti.
+    const wasChecked = hasCheckedThisPeriod(challenge.frequency, challenge.challenge_checkins ?? [], today)
+    const othersLeft = active.some((c) =>
+      c.id !== challenge.id && !hasCheckedThisPeriod(c.frequency, c.challenge_checkins ?? [], today))
+    if (completed && !wasChecked && !othersLeft) celebrate()
+    else haptic(completed ? 'success' : 'warning')
     setOptimistic((o) => ({
       ...o,
-      checkins: { ...o.checkins, [challenge.id]: { completed, photo_url: photo, streak: newStreak } },
+      checkins: { ...o.checkins, [challenge.id]: { row: { completed, photo_url: photo }, streak: newStreak } },
     }))
-    setPhotoForChallenge(null)
-    setCheckingIn(null)
+    if (mine) {
+      setPhotoForChallenge(null)
+      setCheckingIn(null)
+    }
+
+    const unit = FREQUENCY[challenge.frequency].unitLabel
+    const toastId = `checkin-${challenge.id}`
+    toast({
+      id: toastId,
+      variant: completed ? 'success' : 'default',
+      title: completed
+        ? `${challenge.title}: ${newStreak} ${unit}${newStreak === 1 ? '' : 's'} in a row`
+        : `${challenge.title} marked as missed`,
+      description: completed ? undefined : 'Your streak resets. The challenge keeps running.',
+      action: { label: 'Undo', onClick: () => undoCheckIn(challenge) },
+    })
 
     await track(async () => {
       try {
@@ -323,84 +487,90 @@ export default function ChallengesClient({ challenges, userId }: Props) {
           delete rest[challenge.id]
           return { ...o, checkins: rest }
         })
-        setPhotoForChallenge(prevPhoto)
-        setCheckingIn(prevCheckingIn)
-        setActionError('Could not save your check-in. Check your connection and try again.')
+        if (mine) {
+          setPhotoForChallenge(prevPhoto)
+          setCheckingIn(prevCheckingIn)
+        }
+        toast.dismiss(toastId)
+        toast.error('Could not save your check-in', { description: 'Check your connection and try again.' })
       }
     })
   }
 
-  async function deleteChallenge(id: string) {
-    if (!confirm('Delete this challenge?')) return
-    setOptimistic((o) => ({ ...o, hidden: [...o.hidden, id] }))
-    await track(async () => {
-      try {
-        const res = await fetch(`/api/challenges/${id}`, { method: 'DELETE' })
-        if (!res.ok) throw new Error()
-      } catch {
-        setOptimistic((o) => ({ ...o, hidden: o.hidden.filter((x) => x !== id) }))
-        setActionError('Could not delete that challenge — try again')
-      }
-    })
+  function deleteChallenge(c: Challenge) {
+    remove(c.id, `/api/challenges/${c.id}`, `${c.title} deleted`)
   }
 
   // Today's progress (for header)
-  const todayDone = active.filter((c) => hasCheckedThisPeriod(c.frequency, c.challenge_checkins ?? [], today)).length
-  const pct = active.length > 0 ? Math.round((todayDone / active.length) * 100) : 0
-  const allDone = pct === 100 && active.length > 0
+  const checkedIds = useMemo(() => new Set(
+    active.filter((c) => hasCheckedThisPeriod(c.frequency, c.challenge_checkins ?? [], today)).map((c) => c.id),
+  ), [active, today])
+  const todayDone = checkedIds.size
+  const remaining = active.length - todayDone
+  const allDone = active.length > 0 && remaining === 0
+  const bestStreak = active.reduce((m, c) => Math.max(m, c.current_streak ?? 0), 0)
+
+  const shown = filter === 'todo' ? active.filter((c) => !checkedIds.has(c.id))
+    : filter === 'done' ? active.filter((c) => checkedIds.has(c.id))
+    : active
+  const counts: Record<Filter, number> = { all: active.length, todo: remaining, done: todayDone }
 
   return (
     <div className="page-shell page-stack">
       <PageHeader
         title="Challenges"
-        subtitle={`${active.length} active · ${todayDone} on track this period`}
+        subtitle={`${active.length} active${finished.length > 0 ? ` · ${finished.length} completed` : ''}`}
         actions={
-          <button type="button" onClick={openCreate} className="btn btn-secondary">
-            <Plus size={16} className="text-gold" aria-hidden /> New
+          <button type="button" onClick={openCreate} className="btn btn-gold">
+            <Plus size={18} aria-hidden /> New
           </button>
         }
       />
 
-      {actionError && (
-        <div className="notice notice-error items-center" role="alert">
-          <AlertTriangle size={16} className="flex-shrink-0" aria-hidden />
-          <p className="min-w-0 flex-1">{actionError}</p>
-          <button type="button" onClick={() => setActionError(null)} aria-label="Dismiss"
-            className="icon-btn -my-2 -mr-2">
-            <X size={16} aria-hidden />
-          </button>
-        </div>
-      )}
-
-      {/* Aggregate progress */}
-      <div className="nafs-card p-4 anim-up">
-        <div className="mb-2.5 flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="truncate text-sm font-semibold text-foreground">Today&apos;s check-in progress</p>
-            <p className="truncate text-xs text-muted-foreground" suppressHydrationWarning>
-              {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
-            </p>
-          </div>
-          <span className={cn('flex-shrink-0 text-2xl font-bold tabular-nums',
-            allDone ? 'text-emerald-400' : pct >= 50 ? 'text-gold' : 'text-muted-foreground'
-          )}>{pct}%</span>
-        </div>
-        <div className="progress-track">
-          <div className={cn('h-full rounded-full transition-[width] duration-300',
-            allDone ? 'bg-emerald-400' : 'bg-gold'
-          )} style={{ width: `${pct}%` }} />
-        </div>
-      </div>
-
-      {/* History teaser */}
       {challenges.length > 0 && (
-        <HistoryTeaserCard
-          days={history}
-          title="Challenges history"
-          href="/history?tab=challenges"
-          emoji="🎯"
-          accent="pink"
-        />
+        <div className={active.length > 0 ? 'page-grid-2 items-stretch' : undefined}>
+          {/* Check-ins at a glance */}
+          {active.length > 0 && (
+            <section aria-label="Check-in progress" className="nafs-card flex items-center gap-4 p-4 anim-up">
+              <ProgressRing value={todayDone} max={active.length} size={76} strokeWidth={7}
+                color={allDone ? '#34d399' : '#C9A227'}
+                label={`${todayDone} of ${active.length} challenges checked in`}>
+                <span className="text-xl font-bold tabular-nums text-foreground">
+                  {todayDone}
+                  <span className="text-sm font-semibold text-muted-foreground">/{active.length}</span>
+                </span>
+              </ProgressRing>
+              <div className="min-w-0 flex-1">
+                <p className="section-header">Check-ins</p>
+                <p className={cn('mt-1 truncate text-lg font-bold leading-tight',
+                  allDone ? 'text-emerald-300' : 'text-foreground')}>
+                  {allDone ? 'All checked in' : `${remaining} to check in`}
+                </p>
+                <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs tabular-nums text-muted-foreground">
+                  <span suppressHydrationWarning>
+                    {formatDay(today, { weekday: 'short', month: 'short', day: 'numeric' })}
+                  </span>
+                  {bestStreak > 0 && (
+                    <span className="inline-flex items-center gap-1 font-semibold text-orange-400">
+                      <Flame size={13} aria-hidden /> {bestStreak} best streak
+                    </span>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* History teaser */}
+          {challenges.length > 0 && (
+            <HistoryTeaserCard
+              days={history}
+              title="Challenges history"
+              href="/history?tab=challenges"
+              emoji="🎯"
+              accent="pink"
+            />
+          )}
+        </div>
       )}
 
       {/* Hidden file input */}
@@ -423,7 +593,7 @@ export default function ChallengesClient({ challenges, userId }: Props) {
         <EmptyState
           icon={<Target size={24} />}
           title="No active challenges"
-          description="Pick something hard. Skip a period → it auto-restarts."
+          description="Pick something hard and give it a deadline. Check in each period to keep the streak alive."
           action={
             <button type="button" onClick={openCreate} className="btn btn-gold">
               <Plus size={16} aria-hidden /> New challenge
@@ -434,25 +604,57 @@ export default function ChallengesClient({ challenges, userId }: Props) {
 
       {/* Active cards */}
       {active.length > 0 && (
-        <div className="page-grid-2 items-start">
-          {active.map((c) => (
-            <ChallengeCard key={c.id} challenge={c} today={today}
-              checkingIn={checkingIn === c.id}
-              photoForChallenge={photoForChallenge}
-              uploadingPhoto={uploadingPhoto}
-              onCheckIn={(done) => checkIn(c, done)}
-              onEdit={() => openEdit(c)}
-              onDelete={() => deleteChallenge(c.id)}
-              onCapturePhoto={() => { setCheckingIn(c.id); fileRef.current?.click() }}
-              onDismissAi={() => dismissChallengeStarter(c.id)}
-              onGenerateAi={() => generateChallengeStarter(c.id)}
-              generatingAi={generatingAiFor === c.id}
-              addingHabitKey={addingHabitKey}
-              addedHabitKeys={addedHabitKeys}
-              onAddSupportingHabit={addSupportingHabit}
-            />
-          ))}
-        </div>
+        <section aria-label="Active challenges">
+          {active.length > 1 && (
+            <div className="scroll-x -mx-4 mb-3 px-4 md:mx-0 md:px-0" role="group" aria-label="Filter challenges">
+              {FILTERS.map((f) => (
+                <button key={f} type="button" aria-pressed={filter === f}
+                  onClick={() => { if (filter !== f) { haptic('light'); setFilter(f) } }}
+                  className="chip min-h-[44px] font-semibold">
+                  {FILTER_LABEL[f]}
+                  <span className={cn('rounded-full px-1.5 text-[11px] tabular-nums leading-4',
+                    filter === f ? 'bg-gold/20' : 'bg-white/10')}>{counts[f]}</span>
+                </button>
+              ))}
+            </div>
+          )}
+
+          {shown.length === 0 ? (
+            <div className="nafs-card flex flex-col items-center gap-3 px-4 py-8 text-center">
+              <p className="text-sm text-muted-foreground">
+                {filter === 'todo' ? 'Everything is checked in.' : 'No check-ins yet this period.'}
+              </p>
+              <button type="button" onClick={() => setFilter('all')} className="btn btn-secondary">
+                Show all challenges
+              </button>
+            </div>
+          ) : (
+            <div className="page-grid-2 items-start">
+              {shown.map((c) => (
+                <ChallengeCard key={c.id} challenge={c} today={today}
+                  periodChecked={checkedIds.has(c.id)}
+                  checkingIn={checkingIn === c.id}
+                  photoForChallenge={photoForChallenge}
+                  uploadingPhoto={uploadingPhoto}
+                  onCheckIn={(done) => checkIn(c, done)}
+                  onEdit={() => openEdit(c)}
+                  onDelete={() => deleteChallenge(c)}
+                  onCapturePhoto={() => capturePhoto(c.id)}
+                  onDismissAi={() => dismissChallengeStarter(c.id)}
+                  onGenerateAi={() => generateChallengeStarter(c.id)}
+                  generatingAi={generatingAiFor === c.id}
+                  addingHabitKey={addingHabitKey}
+                  addedHabitKeys={addedHabitKeys}
+                  onAddSupportingHabit={addSupportingHabit}
+                />
+              ))}
+            </div>
+          )}
+
+          <p className="mt-3 px-1 text-xs text-muted-foreground md:hidden">
+            Swipe a challenge right to check in, left to delete it.
+          </p>
+        </section>
       )}
 
       {/* Completed */}
@@ -465,22 +667,28 @@ export default function ChallengesClient({ challenges, userId }: Props) {
             <span className="badge tabular-nums">{finished.length}</span>
           </div>
           <div className="nafs-card list-group">
-            {finished.map((c) => (
-              <div key={c.id} className="flex min-h-[56px] items-center gap-3 py-2 pl-4 pr-1.5">
-                <span className="icon-tile text-xl" aria-hidden>{c.emoji}</span>
-                <div className="min-w-0 flex-1">
-                  <p className="list-row-title truncate">{c.title}</p>
-                  <p className="list-row-sub truncate tabular-nums">
-                    {totalUnits(c.frequency, c.duration_days)} {FREQUENCY[c.frequency].unitLabel}s ·
-                    best streak {c.longest_streak}
-                  </p>
-                </div>
-                <button type="button" onClick={() => deleteChallenge(c.id)} aria-label={`Delete ${c.title}`}
-                  className="icon-btn active:text-red-400">
-                  <Trash2 size={16} aria-hidden />
-                </button>
-              </div>
-            ))}
+            {finished.map((c) => {
+              const total = totalUnits(c.frequency, c.duration_days)
+              return (
+                <SwipeRow key={c.id}
+                  end={{
+                    label: 'Delete', tone: 'red',
+                    icon: <Trash2 size={16} aria-hidden />,
+                    onAction: () => deleteChallenge(c),
+                  }}>
+                  <div className="list-row">
+                    <span className="icon-tile text-xl" aria-hidden>{c.emoji}</span>
+                    <div className="min-w-0 flex-1">
+                      <p className="list-row-title">{c.title}</p>
+                      <p className="list-row-sub tabular-nums">
+                        {total} {FREQUENCY[c.frequency].unitLabel}{total === 1 ? '' : 's'} · kept {periodsKept(c)} · best streak {c.longest_streak}
+                      </p>
+                    </div>
+                    <Trophy size={16} className="flex-shrink-0 text-gold/70" aria-hidden />
+                  </div>
+                </SwipeRow>
+              )
+            })}
           </div>
         </section>
       )}
@@ -599,7 +807,7 @@ function ChallengeFormSheet({ editing, userId, today, onClose }: {
       onClose={onClose}
       title={editingId ? 'Edit challenge' : 'New challenge'}
       footer={
-        <div className="flex gap-2">
+        <div className="flex w-full gap-2">
           <button type="button" onClick={onClose} className="btn btn-secondary flex-1">
             Cancel
           </button>
@@ -708,12 +916,13 @@ function ChallengeFormSheet({ editing, userId, today, onClose }: {
 // Challenge card
 // ============================================================
 function ChallengeCard({
-  challenge: c, today, checkingIn, photoForChallenge, uploadingPhoto,
+  challenge: c, today, periodChecked, checkingIn, photoForChallenge, uploadingPhoto,
   onCheckIn, onEdit, onDelete, onCapturePhoto, onDismissAi, onGenerateAi, generatingAi,
   addingHabitKey, addedHabitKeys, onAddSupportingHabit,
 }: {
   challenge: Challenge
   today: string
+  periodChecked: boolean
   checkingIn: boolean
   photoForChallenge: string | null
   uploadingPhoto: boolean
@@ -728,218 +937,237 @@ function ChallengeCard({
   addedHabitKeys: Set<string>
   onAddSupportingHabit: (h: SupportingHabit, key: string) => void
 }) {
+  const [tipsOpen, setTipsOpen] = useState(false)
   const tone = FREQ_TONE[c.frequency]
   const meta = FREQUENCY[c.frequency]
   const elapsed = unitsElapsed(c.frequency, c.start_date, today)
   const total = totalUnits(c.frequency, c.duration_days)
   const pct = Math.min(100, Math.round((elapsed / total) * 100))
-  const periodChecked = hasCheckedThisPeriod(c.frequency, c.challenge_checkins ?? [], today)
-  const completedDays = (c.challenge_checkins ?? []).filter((ck) => ck.completed).length
-  const completionRate = total > 0 ? Math.round((completedDays / total) * 100) : 0
+  const left = Math.max(0, total - elapsed)
   const periodWord = meta.unitLabel === 'day' ? 'today' : `this ${meta.unitLabel}`
   const pack = c.ai_starter_pack
+  const tipsId = `challenge-tips-${c.id}`
+
+  const { periods, kept } = useMemo(
+    () => ({ periods: recentPeriods(c, today, 7), kept: periodsKept(c) }),
+    [c, today],
+  )
+  const keptRate = Math.min(100, Math.round((kept / Math.max(1, elapsed)) * 100))
+  const missedNow = periods[periods.length - 1]?.state === 'missed'
+  const hasPhoto = checkingIn && !!photoForChallenge
+  const needsPhoto = c.requires_photo && !hasPhoto
+
+  // A file picker has to be opened by a direct tap, so photo-proof challenges
+  // keep their button and skip the swipe shortcut.
+  const start: SwipeAction | undefined = periodChecked || c.requires_photo ? undefined : {
+    label: `Done ${periodWord}`,
+    icon: <Check size={16} aria-hidden />,
+    tone: 'green',
+    onAction: () => onCheckIn(true),
+  }
 
   return (
-    <article className={cn(
-      'relative min-w-0 space-y-4 overflow-hidden rounded-2xl border bg-gradient-to-br p-4 sm:p-5',
-      tone.card
-    )}>
-      {/* Header */}
-      <div className="flex items-start gap-3">
-        <div className={cn('flex h-11 w-11 flex-shrink-0 items-center justify-center rounded-xl text-2xl ring-1', tone.chip, tone.ring)} aria-hidden>
-          {c.emoji}
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="mb-1 flex flex-wrap items-center gap-1.5">
-            <span className={cn('inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wider', tone.chip)}>
-              <span aria-hidden>{meta.emoji}</span> {meta.label}
-            </span>
-            {c.current_streak > 0 && (
-              <span className="inline-flex items-center gap-1 text-sm font-bold tabular-nums text-orange-400">
-                <Flame size={14} aria-hidden /> {c.current_streak}
-                <span className="sr-only"> streak</span>
-              </span>
-            )}
+    // Check-in and delete both have visible buttons on the card.
+    <SwipeRow hideFallback className="min-w-0 rounded-2xl" start={start}
+      end={{ label: 'Delete', icon: <Trash2 size={16} aria-hidden />, tone: 'red', onAction: onDelete }}>
+      <article className={cn('space-y-4 rounded-2xl border bg-gradient-to-br p-4 sm:p-5', tone.card)}>
+        {/* Header */}
+        <div className="flex items-start gap-3">
+          <ProgressRing value={elapsed} max={total} size={52} strokeWidth={5}
+            color={tone.ring} label={`${meta.unitLabel} ${elapsed} of ${total}`}>
+            <span className="text-2xl leading-none" aria-hidden>{c.emoji}</span>
+          </ProgressRing>
+          <div className="min-w-0 flex-1 pt-0.5">
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold uppercase tracking-wider">
+              <span className={tone.label}>{meta.label}</span>
+              {c.current_streak > 0 && (
+                <span className="inline-flex items-center gap-1 normal-case tracking-normal tabular-nums text-orange-400">
+                  <Flame size={12} aria-hidden /> {c.current_streak}
+                  <span className="sr-only"> {meta.unitLabel} streak</span>
+                </span>
+              )}
+            </p>
+            <h3 className="mt-1 break-words text-[15px] font-semibold leading-tight text-foreground">{c.title}</h3>
+            <p className="mt-1 text-xs tabular-nums text-muted-foreground">
+              {meta.unitLabel.charAt(0).toUpperCase() + meta.unitLabel.slice(1)} {elapsed} of {total}
+              {' · '}{left === 0 ? `last ${meta.unitLabel}` : `${left} left`}
+            </p>
           </div>
-          <h3 className="break-words font-bold leading-tight text-foreground">{c.title}</h3>
-        </div>
-        <div className="-mr-2 -mt-1.5 flex flex-shrink-0 items-center">
-          <button type="button" onClick={onEdit} aria-label={`Edit ${c.title}`} className="icon-btn -mr-1.5">
-            <Pencil size={16} aria-hidden />
-          </button>
-          <button type="button" onClick={onDelete} aria-label={`Delete ${c.title}`} className="icon-btn active:text-red-400">
-            <Trash2 size={16} aria-hidden />
-          </button>
-        </div>
-      </div>
-
-      {/* Reason quote */}
-      {c.description && (
-        <div className="flex gap-2 border-l-2 border-gold/40 py-0.5 pl-3 text-[13px] italic text-muted-foreground">
-          <Quote size={12} className="mt-0.5 flex-shrink-0 text-gold/70" aria-hidden />
-          <p className="min-w-0 break-words leading-snug">{c.description}</p>
-        </div>
-      )}
-
-      {/* Manual AI tips trigger when none yet */}
-      {!pack && (
-        <button type="button" onClick={onGenerateAi} disabled={generatingAi}
-          className="btn btn-block border border-cyan-400/30 bg-cyan-500/10 text-cyan-300">
-          {generatingAi
-            ? <RefreshCw size={14} className="animate-spin" aria-hidden />
-            : <Sparkles size={14} aria-hidden />}
-          {generatingAi ? 'Asking AI…' : 'Get AI tips'}
-        </button>
-      )}
-
-      {/* AI starter pack */}
-      {pack && (
-        <div className="space-y-3 rounded-xl border border-cyan-400/30 bg-gradient-to-br from-cyan-500/10 via-blue-700/5 to-transparent p-3">
-          <div className="flex items-start gap-2">
-            <div className="min-w-0 flex-1 space-y-2">
-              <p className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-cyan-300">
-                <Sparkles size={12} aria-hidden /> AI tips
-              </p>
-              {pack.why_this_works && (
-                <p className="flex gap-2 text-[13px] leading-snug text-foreground">
-                  <Check size={14} className="mt-0.5 flex-shrink-0 text-emerald-300" aria-hidden />
-                  <span className="min-w-0">{pack.why_this_works}</span>
-                </p>
-              )}
-              {pack.hardest_obstacle && (
-                <p className="flex gap-2 text-[13px] leading-snug text-foreground">
-                  <AlertTriangle size={14} className="mt-0.5 flex-shrink-0 text-orange-300" aria-hidden />
-                  <span className="min-w-0">{pack.hardest_obstacle}</span>
-                </p>
-              )}
-              {pack.daily_anchor && (
-                <p className="flex gap-2 text-[13px] leading-snug text-foreground">
-                  <Anchor size={14} className="mt-0.5 flex-shrink-0 text-gold" aria-hidden />
-                  <span className="min-w-0">Anchor: {pack.daily_anchor}</span>
-                </p>
-              )}
-            </div>
-            <button type="button" onClick={onDismissAi} aria-label="Close AI tips"
-              className="icon-btn -mr-1.5 -mt-1.5">
-              <X size={16} aria-hidden />
+          <div className="-mr-2 -mt-1.5 flex flex-shrink-0 items-center">
+            <button type="button" onClick={onEdit} aria-label={`Edit ${c.title}`} className="icon-btn -mr-1.5">
+              <Pencil size={16} aria-hidden />
+            </button>
+            <button type="button" onClick={onDelete} aria-label={`Delete ${c.title}`} className="icon-btn active:text-red-400">
+              <Trash2 size={16} aria-hidden />
             </button>
           </div>
+        </div>
 
-          {(pack.supporting_habits?.length ?? 0) > 0 && (
-            <div className="space-y-1.5 border-t border-white/[0.08] pt-3">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-cyan-300">Supporting habits</p>
-              {pack.supporting_habits!.map((h, i) => {
-                const key = `${c.id}-${i}-${h.name}`
-                const added = addedHabitKeys.has(key)
-                const adding = addingHabitKey === key
-                return (
-                  <div key={key} className="surface-inset flex items-center gap-2.5 py-1.5 pl-3 pr-1.5">
-                    <span className="text-base" aria-hidden>{h.emoji || '⭐'}</span>
-                    <div className="min-w-0 flex-1">
-                      <p className="truncate text-[13px] font-semibold text-foreground">{h.name}</p>
-                      <p className="truncate text-xs text-muted-foreground">{habitCadence(h)}</p>
-                    </div>
-                    <button type="button" onClick={() => onAddSupportingHabit(h, key)}
-                      disabled={added || adding}
-                      aria-label={added ? `${h.name} added` : `Add habit ${h.name}`}
-                      className={cn('btn btn-sm flex-shrink-0 disabled:opacity-100',
-                        added ? 'border border-emerald-500/30 bg-emerald-500/15 text-emerald-300' : 'bg-cyan-500 text-white'
-                      )}>
-                      {added ? <><Check size={13} aria-hidden /> Added</>
-                        : adding ? <Loader2 size={13} className="animate-spin" aria-hidden />
-                        : <><Plus size={13} aria-hidden /> Add</>}
-                    </button>
-                  </div>
-                )
-              })}
+        {/* Reason quote */}
+        {c.description && (
+          <div className="flex gap-2 border-l-2 border-gold/40 py-0.5 pl-3 text-[13px] text-muted-foreground">
+            <Quote size={12} className="mt-0.5 flex-shrink-0 text-gold/70" aria-hidden />
+            <p className="min-w-0 break-words leading-snug">{c.description}</p>
+          </div>
+        )}
+
+        {/* Recent periods */}
+        <div className="flex items-end gap-3">
+          <div className="grid min-w-0 flex-1 grid-cols-7 gap-1.5" role="img"
+            aria-label={`Kept ${periods.filter((p) => p.state === 'done').length} of the last ${periods.filter((p) => p.state !== 'none').length} ${meta.unitLabel}s`}>
+            {periods.map((p) => (
+              <span key={p.start} className="flex flex-col items-center gap-1.5">
+                {c.frequency === 'daily' && (
+                  <span className={cn('text-[10px] font-medium leading-none',
+                    p.current ? 'text-foreground' : 'text-muted-foreground/70')}>
+                    {WEEKDAY_INITIALS[weekdayIndex(p.start)]}
+                  </span>
+                )}
+                <span className={cn('h-1.5 rounded-full transition-colors duration-200', PERIOD_BAR[p.state])} />
+              </span>
+            ))}
+          </div>
+          <span className="flex-shrink-0 text-[11px] font-semibold tabular-nums leading-none text-muted-foreground">
+            {kept}/{elapsed} kept · {keptRate}%
+          </span>
+        </div>
+
+        {/* Photo preview */}
+        {hasPhoto && !periodChecked && (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={photoForChallenge ?? undefined} alt="Your proof photo" className="h-36 w-full rounded-xl object-cover" />
+        )}
+
+        {/* Check-in actions */}
+        <div>
+          {periodChecked ? (
+            <div className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5 text-center text-sm font-semibold text-emerald-300"
+              role="status">
+              <Check size={16} className="anim-pop flex-shrink-0" aria-hidden />
+              <span className="min-w-0 tabular-nums">
+                Done {periodWord} · {c.current_streak} {meta.unitLabel}{c.current_streak === 1 ? '' : 's'} streak
+              </span>
+            </div>
+          ) : checkingIn && uploadingPhoto ? (
+            // Only while the upload runs: if the camera is cancelled the
+            // buttons below stay, so the card can never get stuck here.
+            <div className="flex min-h-[48px] items-center justify-center gap-2 text-sm text-gold" role="status">
+              <Loader2 size={16} className="animate-spin" aria-hidden />
+              Uploading…
+            </div>
+          ) : hasPhoto ? (
+            <button type="button" onClick={() => onCheckIn(true)}
+              className="btn btn-block min-h-[48px] bg-emerald-500 text-white">
+              <Check size={16} aria-hidden /> Submit with photo
+            </button>
+          ) : (
+            <div className="grid grid-cols-[2fr_1fr] gap-2.5">
+              <button type="button"
+                onClick={() => {
+                  if (needsPhoto) onCapturePhoto()
+                  else onCheckIn(true)
+                }}
+                className="btn min-h-[48px] min-w-0 border border-emerald-500/30 bg-emerald-500/20 text-emerald-300">
+                {needsPhoto
+                  ? <Camera size={16} className="flex-shrink-0" aria-hidden />
+                  : <Check size={16} className="flex-shrink-0" aria-hidden />}
+                <span className="truncate">Done {periodWord}</span>
+              </button>
+              <button type="button" onClick={() => onCheckIn(false)} disabled={missedNow}
+                className="btn min-h-[48px] min-w-0 border border-red-500/20 bg-red-500/10 text-red-300">
+                <X size={16} className="flex-shrink-0" aria-hidden />
+                <span className="truncate">{missedNow ? 'Missed' : 'Miss'}</span>
+              </button>
             </div>
           )}
+          {c.requires_photo && !periodChecked && !checkingIn && (
+            <p className="mt-2 flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
+              <Camera size={12} aria-hidden /> Photo proof required each {meta.unitLabel}
+            </p>
+          )}
         </div>
-      )}
 
-      {/* Progress */}
-      <div>
-        <div className="mb-1.5 flex justify-between gap-3 text-xs text-muted-foreground">
-          <span className="font-medium tabular-nums">
-            {meta.label.replace('ly', '')} {elapsed} of {total}
-          </span>
-          <span className="font-semibold tabular-nums">{pct}%</span>
-        </div>
-        <div className="h-2 w-full overflow-hidden rounded-full bg-white/10">
-          <div className="h-full rounded-full bg-gradient-to-r from-primary via-teal-light to-gold transition-[width] duration-300"
-            style={{ width: `${pct}%` }} />
-        </div>
-        <div className="mt-1.5 flex justify-between gap-3 text-[11px] tabular-nums text-muted-foreground">
-          <span>Started {new Date(c.start_date + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}</span>
-          <span>{Math.max(0, total - elapsed)} {meta.unitLabel}{total - elapsed === 1 ? '' : 's'} left</span>
-        </div>
-        {completedDays > 0 && (
-          <p className="mt-1 flex items-center gap-1 text-[11px] tabular-nums text-muted-foreground">
-            <Check size={11} className="flex-shrink-0 text-emerald-400" aria-hidden />
-            {completedDays} of {total} {meta.unitLabel}s done so far ({completionRate}% completion)
-          </p>
-        )}
-      </div>
-
-      {/* Photo proof badge */}
-      {c.requires_photo && (
-        <div className="flex items-center gap-2 text-xs text-gold">
-          <Camera size={13} aria-hidden /> Photo proof required each {meta.unitLabel}
-        </div>
-      )}
-
-      {/* Photo preview */}
-      {checkingIn && photoForChallenge && (
-        // eslint-disable-next-line @next/next/no-img-element
-        <img src={photoForChallenge} alt="Your proof photo" className="h-36 w-full rounded-xl object-cover" />
-      )}
-
-      {/* Check-in actions */}
-      <div>
-        {periodChecked ? (
-          <div className="flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2.5 text-center text-sm font-semibold text-emerald-300"
-            role="status">
-            <Check size={16} className="flex-shrink-0" aria-hidden />
-            <span className="min-w-0 tabular-nums">
-              Done {periodWord} · {c.current_streak} {meta.unitLabel}{c.current_streak === 1 ? '' : 's'} streak
-            </span>
-          </div>
-        ) : checkingIn && !photoForChallenge && c.requires_photo ? (
-          <div className="flex min-h-[48px] items-center justify-center gap-2 text-sm text-gold" role="status">
-            {uploadingPhoto
-              ? <Loader2 size={16} className="animate-spin" aria-hidden />
-              : <Camera size={16} aria-hidden />}
-            {uploadingPhoto ? 'Uploading…' : 'Take your proof photo'}
-          </div>
-        ) : (
-          <div className="grid grid-cols-[2fr_1fr] gap-2.5">
-            <button type="button"
-              onClick={() => {
-                if (c.requires_photo && !photoForChallenge) onCapturePhoto()
-                else onCheckIn(true)
-              }}
-              className="btn min-h-[48px] min-w-0 border border-emerald-500/30 bg-emerald-500/20 text-emerald-300">
-              <Check size={16} className="flex-shrink-0" aria-hidden />
-              <span className="truncate">Done {periodWord}</span>
-            </button>
-            <button type="button"
-              onClick={() => {
-                if (confirm(`Mark this ${meta.unitLabel} as missed? Your streak resets, but the challenge keeps running until ${new Date(new Date(c.start_date + 'T12:00:00').getTime() + c.duration_days * 86400000).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}.`))
-                  onCheckIn(false)
-              }}
-              className="btn min-h-[48px] min-w-0 border border-red-500/20 bg-red-500/10 text-red-300">
-              <X size={16} className="flex-shrink-0" aria-hidden />
-              <span className="truncate">Missed</span>
-            </button>
-          </div>
-        )}
-        {checkingIn && photoForChallenge && !periodChecked && (
-          <button type="button" onClick={() => onCheckIn(true)}
-            className="btn btn-block mt-2.5 min-h-[48px] bg-emerald-500 text-white">
-            <Check size={16} aria-hidden /> Submit with photo
+        {/* AI tips: one quiet row, opened on demand */}
+        {!pack ? (
+          <button type="button" onClick={onGenerateAi} disabled={generatingAi}
+            className="btn btn-ghost btn-block -my-1 text-cyan-300">
+            {generatingAi
+              ? <RefreshCw size={14} className="animate-spin" aria-hidden />
+              : <Sparkles size={14} aria-hidden />}
+            {generatingAi ? 'Asking AI…' : 'Get AI tips'}
           </button>
+        ) : (
+          <div className="-my-1">
+            <button type="button" onClick={() => setTipsOpen((o) => !o)}
+              aria-expanded={tipsOpen} aria-controls={tipsId}
+              className="btn btn-ghost btn-block justify-between px-1 text-cyan-300">
+              <span className="flex items-center gap-2"><Sparkles size={14} aria-hidden /> AI tips</span>
+              <ChevronDown size={16} aria-hidden
+                className={cn('transition-transform duration-200', tipsOpen && 'rotate-180')} />
+            </button>
+            {tipsOpen && (
+              <div id={tipsId} className="anim-fade mt-1 space-y-3 rounded-xl border border-cyan-400/30 bg-gradient-to-br from-cyan-500/10 via-blue-700/5 to-transparent p-3">
+                <div className="flex items-start gap-2">
+                  <div className="selectable min-w-0 flex-1 space-y-2">
+                    {pack.why_this_works && (
+                      <p className="flex gap-2 text-[13px] leading-snug text-foreground">
+                        <Check size={14} className="mt-0.5 flex-shrink-0 text-emerald-300" aria-hidden />
+                        <span className="min-w-0 break-words">{pack.why_this_works}</span>
+                      </p>
+                    )}
+                    {pack.hardest_obstacle && (
+                      <p className="flex gap-2 text-[13px] leading-snug text-foreground">
+                        <AlertTriangle size={14} className="mt-0.5 flex-shrink-0 text-orange-300" aria-hidden />
+                        <span className="min-w-0 break-words">{pack.hardest_obstacle}</span>
+                      </p>
+                    )}
+                    {pack.daily_anchor && (
+                      <p className="flex gap-2 text-[13px] leading-snug text-foreground">
+                        <Anchor size={14} className="mt-0.5 flex-shrink-0 text-gold" aria-hidden />
+                        <span className="min-w-0 break-words">Anchor: {pack.daily_anchor}</span>
+                      </p>
+                    )}
+                  </div>
+                  <button type="button" onClick={onDismissAi} aria-label="Clear AI tips"
+                    className="icon-btn -mr-1.5 -mt-1.5">
+                    <X size={16} aria-hidden />
+                  </button>
+                </div>
+
+                {(pack.supporting_habits?.length ?? 0) > 0 && (
+                  <div className="space-y-1.5 border-t border-white/[0.08] pt-3">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-cyan-300">Supporting habits</p>
+                    {pack.supporting_habits.map((h, i) => {
+                      const key = `${c.id}-${i}-${h.name}`
+                      const added = addedHabitKeys.has(key)
+                      const adding = addingHabitKey === key
+                      return (
+                        <div key={key} className="surface-inset flex items-center gap-2.5 py-1.5 pl-3 pr-1.5">
+                          <span className="text-base" aria-hidden>{h.emoji || '⭐'}</span>
+                          <div className="min-w-0 flex-1">
+                            <p className="truncate text-[13px] font-semibold text-foreground">{h.name}</p>
+                            <p className="truncate text-xs text-muted-foreground">{habitCadence(h)}</p>
+                          </div>
+                          <button type="button" onClick={() => onAddSupportingHabit(h, key)}
+                            disabled={added || adding}
+                            aria-label={added ? `${h.name} added` : `Add habit ${h.name}`}
+                            className={cn('btn min-h-[44px] flex-shrink-0 px-3 text-[13px] disabled:opacity-100',
+                              added ? 'border border-emerald-500/30 bg-emerald-500/15 text-emerald-300' : 'bg-cyan-500 text-white'
+                            )}>
+                            {added ? <><Check size={13} aria-hidden /> Added</>
+                              : adding ? <Loader2 size={13} className="animate-spin" aria-hidden />
+                              : <><Plus size={13} aria-hidden /> Add</>}
+                          </button>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         )}
-      </div>
-    </article>
+      </article>
+    </SwipeRow>
   )
 }

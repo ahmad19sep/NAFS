@@ -7,7 +7,7 @@ import {
   combineDayScores, type DayScore,
 } from '@/lib/history'
 import type { Habit, HabitLog } from '@/types'
-import { todayString } from '@/lib/utils'
+import { todayString, shiftDate } from '@/lib/utils'
 import { earnedBadgeIds, type BadgeContext } from '@/lib/badges'
 import { countDaysLogged } from '@/lib/levels'
 
@@ -231,5 +231,33 @@ export default async function ProfilePage() {
   // stored, so it cannot drift the way habits.current_streak did.
   const daysLogged = countDaysLogged(prayerLogsAll, healthLogsAll, habitDatesAll)
 
-  return <ProfileClient profile={profile} dailyScores={dailyScores} earnedBadges={newBadges} lifetimeDays={daysLogged} lifeNotes={lifeNotes} />
+  // Day streak: consecutive days with anything recorded, counted back from
+  // today. A day that has not been logged *yet* does not break it, so the
+  // number does not drop to zero every morning. Derived from the same rows as
+  // the level (plus the last 30 days of habit logs, in case the all-time list
+  // was capped), never stored.
+  const loggedDates = new Set<string>()
+  for (const rows of [prayerLogsAll, healthLogsAll, habitDatesAll, habitLogs30] as ({ date?: string | null }[] | null)[]) {
+    for (const row of rows ?? []) {
+      const d = row?.date
+      if (typeof d === 'string' && /^\d{4}-\d{2}-\d{2}/.test(d)) loggedDates.add(d.slice(0, 10))
+    }
+  }
+  let dayStreak = 0
+  let cursor = loggedDates.has(today) ? today : shiftDate(today, -1)
+  while (loggedDates.has(cursor)) {
+    dayStreak++
+    cursor = shiftDate(cursor, -1)
+  }
+
+  return (
+    <ProfileClient
+      profile={profile}
+      dailyScores={dailyScores}
+      earnedBadges={newBadges}
+      lifetimeDays={daysLogged}
+      dayStreak={dayStreak}
+      lifeNotes={lifeNotes}
+    />
+  )
 }

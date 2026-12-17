@@ -4,17 +4,25 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import {
-  Plus, Minus, ChevronDown, Sparkles, Trash2, Target, Calendar, TrendingUp, Check, Compass,
-  RefreshCw, AlertTriangle, Rocket, X, Flame, ArrowRight, Loader2,
+  Plus, Minus, ChevronRight, Sparkles, Trash2, Target, Calendar, TrendingUp, Check, Compass,
+  RefreshCw, AlertTriangle, Rocket, X, Flame, ArrowRight, Loader2, ArrowUpDown, ListChecks,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import PageHeader from '@/components/ui/PageHeader'
 import EmptyState from '@/components/ui/EmptyState'
 import Sheet from '@/components/ui/Sheet'
+import SwipeRow from '@/components/ui/SwipeRow'
+import ProgressRing from '@/components/ui/ProgressRing'
+import { celebrate } from '@/components/ui/Celebration'
+import { useToast } from '@/components/ui/Toast'
+import { haptic } from '@/components/ui/haptic'
 import {
   type GoalType, GOAL_TYPES, GOAL_TYPE_BY_KEY, GOAL_CATEGORIES,
   defaultDeadlineFor, daysUntilDeadline, progressFromMilestones,
 } from '@/lib/goals'
+import { usePersistentState } from '../habits/_lib/usePersistentState'
+import { useUndoableDelete } from '../habits/_lib/useUndoableDelete'
+import { formatDay } from '../habits/_lib/dates'
 
 interface Milestone {
   id: string
@@ -23,6 +31,7 @@ interface Milestone {
   done: boolean
   done_at: string | null
   target_date: string | null
+  created_at?: string
 }
 
 interface AiAlignment {
@@ -81,12 +90,12 @@ interface Props {
 /** Local, not-yet-confirmed changes. Dropped as soon as fresh server data lands. */
 interface Optimistic {
   milestones: Record<string, { done: boolean; done_at: string | null }>
+  removedMilestones: string[]
   current: Record<string, number>
   pct: Record<string, number>
-  hidden: string[]
   starterDismissed: string[]
 }
-const NO_OPTIMISTIC: Optimistic = { milestones: {}, current: {}, pct: {}, hidden: [], starterDismissed: [] }
+const NO_OPTIMISTIC: Optimistic = { milestones: {}, removedMilestones: [], current: {}, pct: {}, starterDismissed: [] }
 
 function without<T>(rec: Record<string, T>, key: string): Record<string, T> {
   const next = { ...rec }
@@ -94,37 +103,63 @@ function without<T>(rec: Record<string, T>, key: string): Record<string, T> {
   return next
 }
 
-const TYPE_TONE: Record<GoalType, { card: string; chip: string; bar: string }> = {
-  weekly:    { card: 'from-cyan-500/10 via-white/[0.03] to-transparent border-cyan-400/20',     chip: 'bg-cyan-500/15 text-cyan-300 border-cyan-400/30',     bar: 'from-cyan-500 to-cyan-300' },
-  monthly:   { card: 'from-gold/10 via-white/[0.03] to-transparent border-gold/25',              chip: 'bg-gold/15 text-gold border-gold/30',                  bar: 'from-gold to-yellow-300' },
-  quarterly: { card: 'from-pink-500/10 via-white/[0.03] to-transparent border-pink-400/20',     chip: 'bg-pink-500/15 text-pink-300 border-pink-400/30',     bar: 'from-pink-500 to-pink-300' },
-  yearly:    { card: 'from-emerald-500/10 via-white/[0.03] to-transparent border-emerald-400/20', chip: 'bg-emerald-500/15 text-emerald-300 border-emerald-400/30', bar: 'from-emerald-500 to-emerald-300' },
-  long_term: { card: 'from-violet-500/10 via-white/[0.03] to-transparent border-violet-400/20',  chip: 'bg-violet-500/15 text-violet-300 border-violet-400/30',  bar: 'from-violet-500 to-violet-300' },
+const TYPE_TONE: Record<GoalType, { card: string; label: string; ring: string }> = {
+  weekly:    { card: 'from-cyan-500/10 via-white/[0.03] to-transparent border-cyan-400/20',       label: 'text-cyan-300',    ring: '#22d3ee' },
+  monthly:   { card: 'from-gold/10 via-white/[0.03] to-transparent border-gold/25',                label: 'text-gold',        ring: '#C9A227' },
+  quarterly: { card: 'from-pink-500/10 via-white/[0.03] to-transparent border-pink-400/20',       label: 'text-pink-300',    ring: '#f472b6' },
+  yearly:    { card: 'from-emerald-500/10 via-white/[0.03] to-transparent border-emerald-400/20', label: 'text-emerald-300', ring: '#34d399' },
+  long_term: { card: 'from-violet-500/10 via-white/[0.03] to-transparent border-violet-400/20',   label: 'text-violet-300',  ring: '#a78bfa' },
 }
 
 type TabKey = 'all' | GoalType
+const TAB_KEYS: readonly TabKey[] = ['all', 'weekly', 'monthly', 'quarterly', 'yearly', 'long_term']
 type StarterTask = AiStarterPack['suggested_tasks'][number]
 type StarterHabit = AiStarterPack['suggested_habits'][number]
+
+const SORTS = ['newest', 'deadline', 'progress'] as const
+type Sort = typeof SORTS[number]
+const SORT_LABEL: Record<Sort, string> = { newest: 'Newest', deadline: 'Deadline', progress: 'Progress' }
+
+function clampPct(n: number | null | undefined): number {
+  return Math.min(100, Math.max(0, Math.round(n ?? 0)))
+}
+
+function deadlineText(daysLeft: number | null): string {
+  if (daysLeft === null) return ''
+  if (daysLeft === 0) return 'due today'
+  if (daysLeft > 0) return `${daysLeft} day${daysLeft !== 1 ? 's' : ''} left`
+  return `${Math.abs(daysLeft)} day${Math.abs(daysLeft) !== 1 ? 's' : ''} overdue`
+}
 
 export default function GoalsClient({ userId, goals, habits, today }: Props) {
   const router = useRouter()
   const supabase = createClient()
+  const toast = useToast()
 
-  const [tab, setTab] = useState<TabKey>('all')
+  const [tab, setTab] = usePersistentState<TabKey>('nafs:goals:type', 'all', TAB_KEYS)
+  const [sort, setSort] = usePersistentState<Sort>('nafs:goals:sort', 'newest', SORTS)
 
   // Create sheet. The form keeps its own state so typing never re-renders the list.
   const [showCreate, setShowCreate] = useState(false)
   const closeCreate = useCallback(() => setShowCreate(false), [])
   const openCreate = useCallback(() => setShowCreate(true), [])
 
+  // Detail sheet. The id outlives `open` so the content is still there while
+  // the sheet animates out.
+  const [detailId, setDetailId] = useState<string | null>(null)
+  const [detailOpen, setDetailOpen] = useState(false)
+  const openDetail = useCallback((id: string) => { setDetailId(id); setDetailOpen(true) }, [])
+  const closeDetail = useCallback(() => setDetailOpen(false), [])
+
   // Per-goal UI
-  const [expandedGoal, setExpandedGoal] = useState<string | null>(null)
   const [generatingPlan, setGeneratingPlan] = useState<string | null>(null)
   const [analyzingAlignment, setAnalyzingAlignment] = useState<string | null>(null)
   const [generatingStarter, setGeneratingStarter] = useState<string | null>(null)
   const [addingItemKey, setAddingItemKey] = useState<string | null>(null)
   const [addedItemKeys, setAddedItemKeys] = useState<Set<string>>(new Set())
-  const [actionError, setActionError] = useState<{ goalId: string | null; message: string } | null>(null)
+
+  const refresh = useCallback(() => router.refresh(), [router])
+  const { hidden: deleted, remove } = useUndoableDelete(refresh)
 
   // ---- optimistic layer ----
   const [optimistic, setOptimistic] = useState<Optimistic>(NO_OPTIMISTIC)
@@ -152,24 +187,24 @@ export default function GoalsClient({ userId, goals, habits, today }: Props) {
   }
 
   const visibleGoals = useMemo(() => {
-    const { milestones, current, pct, hidden, starterDismissed } = optimistic
+    const { milestones, removedMilestones, current, pct, starterDismissed } = optimistic
     return goals
-      .filter((g) => !hidden.includes(g.id))
+      .filter((g) => !deleted.has(g.id))
       .map((g) => {
-        const touchedMilestone = g.goal_milestones.some((m) => m.id in milestones)
-        const dismissed = starterDismissed.includes(g.id)
-        if (!touchedMilestone && !(g.id in current) && !(g.id in pct) && !dismissed) return g
+        const ms = (g.goal_milestones ?? [])
+          .filter((m) => !removedMilestones.includes(m.id))
+          .map((m) => (m.id in milestones ? { ...m, ...milestones[m.id] } : m))
+          // Oldest first, so a restored milestone returns to where it was.
+          .sort((a, b) => (a.created_at ?? '').localeCompare(b.created_at ?? ''))
         return {
           ...g,
-          goal_milestones: touchedMilestone
-            ? g.goal_milestones.map((m) => (m.id in milestones ? { ...m, ...milestones[m.id] } : m))
-            : g.goal_milestones,
+          goal_milestones: ms,
           current_value: g.id in current ? current[g.id] : g.current_value,
-          progress_pct: g.id in pct ? pct[g.id] : g.progress_pct,
-          ai_starter_pack: dismissed ? null : g.ai_starter_pack,
+          progress_pct: clampPct(g.id in pct ? pct[g.id] : g.progress_pct),
+          ai_starter_pack: starterDismissed.includes(g.id) ? null : g.ai_starter_pack,
         }
       })
-  }, [goals, optimistic])
+  }, [goals, optimistic, deleted])
 
   // ---- update ----
   function toggleMilestone(milestoneId: string, currentlyDone: boolean, goal: Goal) {
@@ -182,7 +217,9 @@ export default function GoalsClient({ userId, goals, habits, today }: Props) {
     )
     const pct = progressFromMilestones(updated)
 
-    setActionError(null)
+    if (pct >= 100 && goal.progress_pct < 100) celebrate()
+    else haptic(newDone ? 'success' : 'light')
+
     setOptimistic((o) => ({
       ...o,
       milestones: { ...o.milestones, [milestoneId]: { done: newDone, done_at: doneAt } },
@@ -204,34 +241,124 @@ export default function GoalsClient({ userId, goals, habits, today }: Props) {
           milestones: without(o.milestones, milestoneId),
           pct: without(o.pct, goal.id),
         }))
-        setActionError({ goalId: goal.id, message: 'Could not save that milestone. Check your connection and try again.' })
+        toast.error('Could not save that milestone', { description: 'Check your connection and try again.' })
       }
     })
   }
 
-  function updateNumericProgress(goalId: string, current: number, target: number | null) {
+  /** Add a step to an existing goal. Resolves true once it is stored. */
+  async function addMilestone(goal: Goal, title: string): Promise<boolean> {
+    let ok = false
+    await track(async () => {
+      try {
+        const { error } = await supabase.from('goal_milestones')
+          .insert({ goal_id: goal.id, title, done: false })
+        if (error) throw error
+        ok = true
+        // Milestones drive the percentage unless the goal tracks a number.
+        if (goal.target_value == null) {
+          const pct = progressFromMilestones([...goal.goal_milestones, { done: false }])
+          if (pct !== goal.progress_pct) {
+            await supabase.from('goals').update({ progress_pct: pct }).eq('id', goal.id)
+          }
+        }
+      } catch {
+        toast.error('Could not add that milestone', { description: 'Check your connection and try again.' })
+      }
+    })
+    if (ok) haptic('light')
+    return ok
+  }
+
+  function removeMilestone(m: Milestone, goal: Goal) {
+    const rest = goal.goal_milestones.filter((x) => x.id !== m.id)
+    const prevPct = goal.progress_pct
+    const nextPct = goal.target_value == null && rest.length > 0 ? progressFromMilestones(rest) : prevPct
+
+    haptic('medium')
+    setOptimistic((o) => ({
+      ...o,
+      removedMilestones: [...o.removedMilestones, m.id],
+      pct: { ...o.pct, [goal.id]: nextPct },
+    }))
+
+    let removed = false
+    void track(async () => {
+      try {
+        const { error } = await supabase.from('goal_milestones').delete().eq('id', m.id)
+        if (error) throw error
+        removed = true
+        if (nextPct !== prevPct) {
+          await supabase.from('goals').update({ progress_pct: nextPct }).eq('id', goal.id)
+        }
+      } catch {
+        setOptimistic((o) => ({
+          ...o,
+          removedMilestones: o.removedMilestones.filter((id) => id !== m.id),
+          pct: without(o.pct, goal.id),
+        }))
+        toast.dismiss(`milestone-${m.id}`)
+        toast.error('Could not remove that milestone', { description: 'Check your connection and try again.' })
+      }
+    })
+
+    toast({
+      id: `milestone-${m.id}`,
+      title: 'Milestone removed',
+      action: {
+        label: 'Undo',
+        // Queued behind the delete, so it always runs after it.
+        onClick: () => {
+          void track(async () => {
+            if (!removed) return
+            try {
+              const { error } = await supabase.from('goal_milestones').insert({
+                id: m.id,
+                goal_id: m.goal_id,
+                title: m.title,
+                done: m.done,
+                done_at: m.done_at,
+                target_date: m.target_date,
+                ...(m.created_at ? { created_at: m.created_at } : {}),
+              })
+              if (error) throw error
+              if (nextPct !== prevPct) {
+                await supabase.from('goals').update({ progress_pct: prevPct }).eq('id', goal.id)
+              }
+            } catch {
+              toast.error('Could not bring that milestone back')
+            }
+          })
+        },
+      },
+    })
+  }
+
+  function updateNumericProgress(goal: Goal, current: number) {
+    const target = goal.target_value
     const pct = target ? Math.min(100, Math.round((current / target) * 100)) : null
     const update: any = { current_value: current }
     if (pct !== null) update.progress_pct = pct
 
-    setActionError(null)
+    if (pct !== null && pct >= 100 && goal.progress_pct < 100) celebrate()
+
     setOptimistic((o) => ({
       ...o,
-      current: { ...o.current, [goalId]: current },
-      pct: pct !== null ? { ...o.pct, [goalId]: pct } : o.pct,
+      current: { ...o.current, [goal.id]: current },
+      pct: pct !== null ? { ...o.pct, [goal.id]: pct } : o.pct,
     }))
 
     return track(async () => {
       try {
-        const { error } = await supabase.from('goals').update(update).eq('id', goalId)
+        const { error } = await supabase.from('goals').update(update).eq('id', goal.id)
         if (error) throw error
       } catch {
         setOptimistic((o) => ({
           ...o,
-          current: without(o.current, goalId),
-          pct: without(o.pct, goalId),
+          current: without(o.current, goal.id),
+          pct: without(o.pct, goal.id),
         }))
-        setActionError({ goalId, message: 'Could not save your progress. Check your connection and try again.' })
+        toast.error('Could not save your progress', { description: 'Check your connection and try again.' })
       }
     })
   }
@@ -253,14 +380,17 @@ export default function GoalsClient({ userId, goals, habits, today }: Props) {
       if (plan) {
         await supabase.from('goals').update({ ai_plan: plan }).eq('id', goal.id)
         router.refresh()
+      } else {
+        toast.error('No plan came back', { description: 'Try again in a moment.' })
       }
-    } catch {}
+    } catch {
+      toast.error('Could not generate a plan', { description: 'Check your connection and try again.' })
+    }
     setGeneratingPlan(null)
   }
 
   async function checkAlignment(goal: Goal) {
     setAnalyzingAlignment(goal.id)
-    setActionError(null)
     try {
       const res = await fetch('/api/ai/goal-alignment', {
         method: 'POST',
@@ -269,19 +399,18 @@ export default function GoalsClient({ userId, goals, habits, today }: Props) {
       })
       if (!res.ok) {
         const b = await res.json().catch(() => ({}))
-        setActionError({ goalId: goal.id, message: b?.error || 'Alignment check failed' })
+        toast.error('Alignment check failed', { description: b?.error || 'Try again in a moment.' })
       } else {
         router.refresh()
       }
     } catch (e: any) {
-      setActionError({ goalId: goal.id, message: e?.message || 'Network error' })
+      toast.error('Alignment check failed', { description: e?.message || 'Network error' })
     }
     setAnalyzingAlignment(null)
   }
 
   async function generateStarterPack(goal: Goal) {
     setGeneratingStarter(goal.id)
-    setActionError(null)
     try {
       const res = await fetch('/api/ai/goal-starter', {
         method: 'POST',
@@ -290,12 +419,12 @@ export default function GoalsClient({ userId, goals, habits, today }: Props) {
       })
       if (!res.ok) {
         const b = await res.json().catch(() => ({}))
-        setActionError({ goalId: goal.id, message: b?.error || 'Starter pack failed' })
+        toast.error('Starter pack failed', { description: b?.error || 'Try again in a moment.' })
       } else {
         router.refresh()
       }
     } catch (e: any) {
-      setActionError({ goalId: goal.id, message: e?.message || 'Network error' })
+      toast.error('Starter pack failed', { description: e?.message || 'Network error' })
     }
     setGeneratingStarter(null)
   }
@@ -315,8 +444,15 @@ export default function GoalsClient({ userId, goals, habits, today }: Props) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ title: t.title, priority: t.priority, type: 'daily' }),
       })
-      if (res.ok) setAddedItemKeys((s) => new Set(s).add(key))
-    } catch {}
+      if (res.ok) {
+        setAddedItemKeys((s) => new Set(s).add(key))
+        haptic('light')
+      } else {
+        toast.error('Could not add that task')
+      }
+    } catch {
+      toast.error('Could not add that task', { description: 'Check your connection and try again.' })
+    }
     setAddingItemKey(null)
   }
 
@@ -349,31 +485,39 @@ export default function GoalsClient({ userId, goals, habits, today }: Props) {
           await supabase.from('goals').update({ linked_habit_ids: linked }).eq('id', goal.id)
         }
         setAddedItemKeys((s) => new Set(s).add(key))
+        haptic('light')
         router.refresh()
+      } else {
+        toast.error('Could not add that habit')
       }
-    } catch {}
+    } catch {
+      toast.error('Could not add that habit', { description: 'Check your connection and try again.' })
+    }
     setAddingItemKey(null)
   }
 
-  async function deleteGoal(id: string) {
-    if (!confirm('Delete this goal? Milestones will be removed too.')) return
-    setActionError(null)
-    setOptimistic((o) => ({ ...o, hidden: [...o.hidden, id] }))
-    await track(async () => {
-      try {
-        const res = await fetch(`/api/goals/${id}`, { method: 'DELETE' })
-        if (!res.ok) throw new Error()
-      } catch {
-        setOptimistic((o) => ({ ...o, hidden: o.hidden.filter((x) => x !== id) }))
-        setActionError({ goalId: null, message: 'Could not delete that goal — try again' })
-      }
-    })
+  function deleteGoal(goal: Goal, fromSheet: boolean) {
+    if (fromSheet) {
+      setDetailOpen(false)
+      // Let the sheet finish closing before the goal leaves the list.
+      window.setTimeout(() => remove(goal.id, `/api/goals/${goal.id}`, 'Goal deleted'), 260)
+    } else {
+      remove(goal.id, `/api/goals/${goal.id}`, 'Goal deleted')
+    }
   }
 
   // ---- Filter + counts ----
-  const filtered = useMemo(() => (
-    tab === 'all' ? visibleGoals : visibleGoals.filter((g) => g.goal_type === tab)
-  ), [visibleGoals, tab])
+  const filtered = useMemo(() => {
+    const list = tab === 'all' ? visibleGoals : visibleGoals.filter((g) => g.goal_type === tab)
+    if (sort === 'progress') return [...list].sort((a, b) => b.progress_pct - a.progress_pct)
+    if (sort === 'deadline') {
+      // Soonest first; finished goals and goals with no date sink to the bottom.
+      const rank = (g: Goal) => (g.progress_pct >= 100 ? 2 : g.deadline ? 0 : 1)
+      return [...list].sort((a, b) =>
+        rank(a) - rank(b) || (a.deadline ?? '').localeCompare(b.deadline ?? ''))
+    }
+    return list
+  }, [visibleGoals, tab, sort])
 
   const tabCounts: Record<TabKey, number> = useMemo(() => {
     const c: any = { all: visibleGoals.length }
@@ -381,57 +525,92 @@ export default function GoalsClient({ userId, goals, habits, today }: Props) {
     return c
   }, [visibleGoals])
 
-  const avgPct = filtered.length > 0
-    ? Math.round(filtered.reduce((s, g) => s + (g.progress_pct ?? 0), 0) / filtered.length)
-    : 0
+  const summary = useMemo(() => {
+    let done = 0
+    let dueSoon = 0
+    let overdue = 0
+    let sum = 0
+    for (const g of filtered) {
+      sum += g.progress_pct
+      if (g.progress_pct >= 100) { done++; continue }
+      const left = daysUntilDeadline(g.deadline, today)
+      if (left !== null && left < 0) overdue++
+      else if (left !== null && left <= 7) dueSoon++
+    }
+    return {
+      avg: filtered.length > 0 ? Math.round(sum / filtered.length) : 0,
+      active: filtered.length - done,
+      done,
+      dueSoon,
+      overdue,
+    }
+  }, [filtered, today])
 
   const tabMeta = tab === 'all' ? null : GOAL_TYPE_BY_KEY[tab]
+  const detail = detailId ? visibleGoals.find((g) => g.id === detailId) : undefined
+
+  function nextSort() {
+    const next = SORTS[(SORTS.indexOf(sort) + 1) % SORTS.length]
+    haptic('light')
+    setSort(next)
+    toast({ id: 'goals-sort', title: `Sorted by ${SORT_LABEL[next].toLowerCase()}`, duration: 1600 })
+  }
 
   return (
     <div className="page-shell page-stack">
       <PageHeader
         title="Goals"
-        subtitle={`${visibleGoals.length} goal${visibleGoals.length !== 1 ? 's' : ''} · ${avgPct}% average`}
+        subtitle={formatDay(today, { weekday: 'long', month: 'long', day: 'numeric' })}
         actions={
-          <button type="button" onClick={openCreate} className="btn btn-secondary">
-            <Plus size={16} className="text-gold" aria-hidden /> New
+          <button type="button" onClick={openCreate} className="btn btn-gold">
+            <Plus size={18} aria-hidden /> New
           </button>
         }
       />
 
-      {actionError && actionError.goalId === null && (
-        <ErrorNotice message={actionError.message} onDismiss={() => setActionError(null)} />
+      {/* Summary */}
+      {visibleGoals.length > 0 && (
+        <section aria-label="Goal progress" className="nafs-card flex items-center gap-4 p-4 anim-up">
+          <ProgressRing value={summary.avg} size={76} strokeWidth={7}
+            color={summary.avg >= 100 ? '#34d399' : '#C9A227'}
+            label={`${summary.avg}% average progress`}>
+            <span className="text-xl font-bold tabular-nums text-foreground">
+              {summary.avg}<span className="text-xs font-semibold text-muted-foreground">%</span>
+            </span>
+          </ProgressRing>
+          <div className="min-w-0 flex-1">
+            <p className="section-header truncate">
+              {tabMeta ? `${tabMeta.label} goals` : 'All goals'} · average
+            </p>
+            <div className="mt-2.5 grid grid-cols-3 gap-2">
+              <SummaryStat value={summary.active} label="Active" />
+              <SummaryStat value={summary.done} label="Done" tone={summary.done > 0 ? 'text-emerald-400' : undefined} />
+              {summary.overdue > 0
+                ? <SummaryStat value={summary.overdue} label="Overdue" tone="text-red-400" />
+                : <SummaryStat value={summary.dueSoon} label="Due 7d" tone={summary.dueSoon > 0 ? 'text-orange-400' : undefined} />}
+            </div>
+          </div>
+        </section>
       )}
 
-      {/* Aggregate progress card */}
-      <div className="nafs-card p-4 anim-up">
-        <div className="mb-2.5 flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="truncate text-sm font-semibold text-foreground">
-              {tabMeta ? `${tabMeta.label} progress` : 'Overall progress'}
-            </p>
-            <p className="truncate text-xs text-muted-foreground" suppressHydrationWarning>
-              {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
-            </p>
+      {/* Type filter + sort */}
+      {visibleGoals.length > 0 && (
+        <div className="flex items-center gap-2">
+          <div className="scroll-x -ml-4 min-w-0 flex-1 pl-4 md:ml-0 md:pl-0" role="group" aria-label="Filter by goal type">
+            <TabBtn label="All" count={tabCounts.all} active={tab === 'all'} onClick={() => setTab('all')} />
+            {GOAL_TYPES.filter((t) => tabCounts[t.key] > 0 || tab === t.key).map((t) => (
+              <TabBtn key={t.key} label={t.label}
+                count={tabCounts[t.key]} active={tab === t.key} onClick={() => setTab(t.key)} />
+            ))}
           </div>
-          <span className={cn('flex-shrink-0 text-2xl font-bold tabular-nums',
-            avgPct >= 75 ? 'text-emerald-400' : avgPct >= 40 ? 'text-gold' : 'text-muted-foreground'
-          )}>{avgPct}%</span>
+          <button type="button" onClick={nextSort}
+            aria-label={`Sorted by ${SORT_LABEL[sort]}. Change sort order`}
+            className="btn btn-secondary flex-shrink-0 px-3">
+            <ArrowUpDown size={15} aria-hidden />
+            <span className="hidden text-[13px] sm:inline">{SORT_LABEL[sort]}</span>
+          </button>
         </div>
-        <div className="progress-track">
-          <div className="h-full rounded-full bg-gradient-to-r from-primary via-teal-light to-gold transition-[width] duration-300"
-            style={{ width: `${avgPct}%` }} />
-        </div>
-      </div>
-
-      {/* Type tabs */}
-      <div className="scroll-x -mx-4 px-4 md:mx-0 md:flex-wrap md:px-0" role="group" aria-label="Filter by goal type">
-        <TabBtn label="All" count={tabCounts.all} active={tab === 'all'} onClick={() => setTab('all')} />
-        {GOAL_TYPES.map((t) => (
-          <TabBtn key={t.key} label={t.label} emoji={t.emoji}
-            count={tabCounts[t.key]} active={tab === t.key} onClick={() => setTab(t.key)} />
-        ))}
-      </div>
+      )}
 
       {/* Create sheet */}
       {showCreate && (
@@ -440,7 +619,7 @@ export default function GoalsClient({ userId, goals, habits, today }: Props) {
           habits={habits}
           today={today}
           onClose={closeCreate}
-          onCreated={setExpandedGoal}
+          onCreated={openDetail}
         />
       )}
 
@@ -448,68 +627,90 @@ export default function GoalsClient({ userId, goals, habits, today }: Props) {
       {filtered.length === 0 && (
         <EmptyState
           icon={<Target size={24} />}
-          title={tabMeta ? `No ${tabMeta.label.toLowerCase()} goals yet` : 'No goals yet'}
-          description="Tap New to add one."
+          title={tabMeta ? `No ${tabMeta.label.toLowerCase()} goals` : 'No goals yet'}
+          description={tabMeta && visibleGoals.length > 0
+            ? 'Nothing with this time frame. Add one or look at all your goals.'
+            : 'Name where you want to be, break it into milestones, and track it here.'}
           action={
-            <button type="button" onClick={openCreate} className="btn btn-gold">
-              <Plus size={16} aria-hidden /> New goal
-            </button>
+            <div className="flex flex-wrap justify-center gap-2">
+              {tabMeta && visibleGoals.length > 0 && (
+                <button type="button" onClick={() => setTab('all')} className="btn btn-secondary">
+                  Show all
+                </button>
+              )}
+              <button type="button" onClick={openCreate} className="btn btn-gold">
+                <Plus size={16} aria-hidden /> New goal
+              </button>
+            </div>
           }
         />
       )}
 
       {/* Goals list */}
       {filtered.length > 0 && (
-        <div className="page-grid-2 items-start">
-          {filtered.map((goal) => (
-            <GoalCard key={goal.id} goal={goal} habits={habits} today={today}
-              expanded={expandedGoal === goal.id}
-              generatingPlan={generatingPlan === goal.id}
-              analyzingAlignment={analyzingAlignment === goal.id}
-              generatingStarter={generatingStarter === goal.id}
-              addingItemKey={addingItemKey}
-              addedItemKeys={addedItemKeys}
-              error={actionError?.goalId === goal.id ? actionError.message : null}
-              onDismissError={() => setActionError(null)}
-              onToggleExpand={() => setExpandedGoal(expandedGoal === goal.id ? null : goal.id)}
-              onToggleMilestone={(mId, done) => toggleMilestone(mId, done, goal)}
-              onUpdateNumeric={(v) => updateNumericProgress(goal.id, v, goal.target_value)}
-              onGeneratePlan={() => generateAIPlan(goal)}
-              onCheckAlignment={() => checkAlignment(goal)}
-              onGenerateStarter={() => generateStarterPack(goal)}
-              onDismissStarter={() => dismissStarterPack(goal)}
-              onAddStarterTask={(t, key) => addStarterTask(t, key)}
-              onAddStarterHabit={(h, key) => addStarterHabit(h, goal, key)}
-              onDelete={() => deleteGoal(goal.id)}
-            />
-          ))}
-        </div>
+        <>
+          <div className="page-grid-2 items-start">
+            {filtered.map((goal) => (
+              <GoalCard key={goal.id} goal={goal} today={today}
+                onOpen={() => openDetail(goal.id)}
+                onDelete={() => deleteGoal(goal, false)}
+              />
+            ))}
+          </div>
+          <p className="px-1 text-xs text-muted-foreground md:hidden">
+            Tap a goal to update it. Swipe left to delete.
+          </p>
+        </>
+      )}
+
+      {/* Detail sheet */}
+      {detail && (
+        <GoalDetailSheet
+          open={detailOpen}
+          goal={detail}
+          habits={habits}
+          today={today}
+          onClose={closeDetail}
+          generatingPlan={generatingPlan === detail.id}
+          analyzingAlignment={analyzingAlignment === detail.id}
+          generatingStarter={generatingStarter === detail.id}
+          addingItemKey={addingItemKey}
+          addedItemKeys={addedItemKeys}
+          onToggleMilestone={(mId, done) => toggleMilestone(mId, done, detail)}
+          onAddMilestone={(title) => addMilestone(detail, title)}
+          onRemoveMilestone={(m) => removeMilestone(m, detail)}
+          onUpdateNumeric={(v) => updateNumericProgress(detail, v)}
+          onGeneratePlan={() => generateAIPlan(detail)}
+          onCheckAlignment={() => checkAlignment(detail)}
+          onGenerateStarter={() => generateStarterPack(detail)}
+          onDismissStarter={() => dismissStarterPack(detail)}
+          onAddStarterTask={(t, key) => addStarterTask(t, key)}
+          onAddStarterHabit={(h, key) => addStarterHabit(h, detail, key)}
+          onDelete={() => deleteGoal(detail, true)}
+        />
       )}
     </div>
   )
 }
 
-function ErrorNotice({ message, onDismiss }: { message: string; onDismiss: () => void }) {
+function SummaryStat({ value, label, tone }: { value: number; label: string; tone?: string }) {
   return (
-    <div className="notice notice-error items-center" role="alert">
-      <AlertTriangle size={16} className="flex-shrink-0" aria-hidden />
-      <p className="min-w-0 flex-1">{message}</p>
-      <button type="button" onClick={onDismiss} aria-label="Dismiss" className="icon-btn -my-2 -mr-2">
-        <X size={16} aria-hidden />
-      </button>
-    </div>
+    <p className="flex min-w-0 flex-col gap-1.5">
+      <span className={cn('stat-value', tone)}>{value}</span>
+      <span className="stat-label">{label}</span>
+    </p>
   )
 }
 
 // ============================================================
 // Tab button
 // ============================================================
-function TabBtn({ label, emoji, count, active, onClick }: {
-  label: string; emoji?: string; count: number; active: boolean; onClick: () => void
+function TabBtn({ label, count, active, onClick }: {
+  label: string; count: number; active: boolean; onClick: () => void
 }) {
   return (
-    <button type="button" onClick={onClick} aria-pressed={active} className="chip min-h-[44px] font-semibold">
-      {emoji && <span aria-hidden>{emoji}</span>}
+    <button type="button" aria-pressed={active} className="chip min-h-[44px] font-semibold"
+      onClick={() => { if (!active) { haptic('light'); onClick() } }}>
       {label}
       <span className={cn('rounded-full px-1.5 text-[11px] tabular-nums leading-4',
         active ? 'bg-gold/20' : 'bg-white/10'
@@ -608,7 +809,7 @@ function GoalFormSheet({ userId, habits, today, onClose, onCreated }: {
       onClose={onClose}
       title="New goal"
       footer={
-        <div className="flex gap-2">
+        <div className="flex w-full gap-2">
           <button type="button" onClick={onClose} className="btn btn-secondary flex-1">Cancel</button>
           <button type="button" onClick={createGoal} disabled={!title.trim() || creating}
             className="btn btn-gold flex-[2]">
@@ -787,27 +988,117 @@ function GoalFormSheet({ userId, habits, today, onClose, onCreated }: {
 }
 
 // ============================================================
-// Goal card
+// Goal card (compact; everything else lives in the detail sheet)
 // ============================================================
-function GoalCard({
-  goal, habits, today, expanded, generatingPlan, analyzingAlignment, generatingStarter,
-  addingItemKey, addedItemKeys, error, onDismissError,
-  onToggleExpand, onToggleMilestone, onUpdateNumeric, onGeneratePlan, onCheckAlignment,
+function GoalCard({ goal, today, onOpen, onDelete }: {
+  goal: Goal
+  today: string
+  onOpen: () => void
+  onDelete: () => void
+}) {
+  const meta = GOAL_TYPE_BY_KEY[goal.goal_type]
+  const tone = TYPE_TONE[goal.goal_type]
+  const daysLeft = daysUntilDeadline(goal.deadline, today)
+  const cat = GOAL_CATEGORIES.find((c) => c.key === goal.category)
+  const total = goal.goal_milestones.length
+  const doneCount = goal.goal_milestones.filter((m) => m.done).length
+  const isComplete = goal.progress_pct >= 100
+
+  return (
+    // Delete is also in the detail sheet, for mouse and keyboard.
+    <SwipeRow hideFallback className="min-w-0 rounded-2xl"
+      end={{ label: 'Delete', icon: <Trash2 size={16} aria-hidden />, tone: 'red', onAction: onDelete }}>
+      <article className={cn('rounded-2xl border bg-gradient-to-br', tone.card)}>
+        <button type="button" onClick={onOpen} aria-haspopup="dialog"
+          className="pressable-dim flex w-full items-center gap-3.5 p-4 text-left">
+          <ProgressRing value={goal.progress_pct} size={56} strokeWidth={5}
+            color={isComplete ? '#34d399' : tone.ring}
+            label={`${goal.progress_pct}% complete`}>
+            <span className="text-2xl leading-none" aria-hidden>{goal.emoji}</span>
+          </ProgressRing>
+
+          <span className="block min-w-0 flex-1">
+            <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold uppercase tracking-wider">
+              <span className={tone.label}>{meta.label}</span>
+              {cat && <span className="text-muted-foreground">{cat.label}</span>}
+            </span>
+            <span className="mt-1 block break-words text-[15px] font-semibold leading-tight text-foreground">
+              {goal.title}
+            </span>
+            <span className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
+              {isComplete ? (
+                <span className="inline-flex items-center gap-1 font-semibold text-emerald-400">
+                  <Check size={12} aria-hidden /> Complete
+                </span>
+              ) : goal.deadline && (
+                <span className={cn('inline-flex items-center gap-1',
+                  daysLeft !== null && daysLeft < 0 ? 'font-semibold text-red-400'
+                    : daysLeft !== null && daysLeft < 7 ? 'font-semibold text-orange-400' : undefined)}>
+                  <Calendar size={12} className="flex-shrink-0" aria-hidden />
+                  {deadlineText(daysLeft)}
+                </span>
+              )}
+              {goal.target_value != null && (
+                <span className="inline-flex items-center gap-1">
+                  <Target size={12} className="flex-shrink-0" aria-hidden />
+                  {goal.current_value ?? 0} / {goal.target_value} {goal.unit ?? ''}
+                </span>
+              )}
+              {total > 0 && (
+                <span className="inline-flex items-center gap-1">
+                  <ListChecks size={12} className="flex-shrink-0" aria-hidden />
+                  {doneCount}/{total}
+                  <span className="sr-only"> milestones done</span>
+                </span>
+              )}
+              {goal.ai_alignment && (
+                <span className={cn('inline-flex items-center gap-1',
+                  goal.ai_alignment.score >= 75 ? 'text-emerald-400'
+                    : goal.ai_alignment.score >= 50 ? 'text-gold'
+                    : goal.ai_alignment.score >= 25 ? 'text-orange-400' : 'text-red-400')}>
+                  <Compass size={12} className="flex-shrink-0" aria-hidden />
+                  {goal.ai_alignment.score}%
+                  <span className="sr-only"> aligned</span>
+                </span>
+              )}
+            </span>
+          </span>
+
+          <span className="flex flex-shrink-0 items-center gap-0.5">
+            <span className={cn('text-base font-bold tabular-nums',
+              isComplete ? 'text-emerald-400' : goal.progress_pct >= 50 ? 'text-gold' : 'text-foreground')}>
+              {goal.progress_pct}%
+            </span>
+            <ChevronRight size={16} className="text-muted-foreground" aria-hidden />
+          </span>
+        </button>
+      </article>
+    </SwipeRow>
+  )
+}
+
+// ============================================================
+// Goal detail sheet
+// ============================================================
+function GoalDetailSheet({
+  open, goal, habits, today, onClose,
+  generatingPlan, analyzingAlignment, generatingStarter, addingItemKey, addedItemKeys,
+  onToggleMilestone, onAddMilestone, onRemoveMilestone, onUpdateNumeric, onGeneratePlan, onCheckAlignment,
   onGenerateStarter, onDismissStarter, onAddStarterTask, onAddStarterHabit, onDelete,
 }: {
+  open: boolean
   goal: Goal
   habits: Habit[]
   today: string
-  expanded: boolean
+  onClose: () => void
   generatingPlan: boolean
   analyzingAlignment: boolean
   generatingStarter: boolean
   addingItemKey: string | null
   addedItemKeys: Set<string>
-  error: string | null
-  onDismissError: () => void
-  onToggleExpand: () => void
   onToggleMilestone: (id: string, done: boolean) => void
+  onAddMilestone: (title: string) => Promise<boolean>
+  onRemoveMilestone: (m: Milestone) => void
   onUpdateNumeric: (newCurrent: number) => void
   onGeneratePlan: () => void
   onCheckAlignment: () => void
@@ -822,142 +1113,127 @@ function GoalCard({
   const daysLeft = daysUntilDeadline(goal.deadline, today)
   const linkedHabitObjs = habits.filter((h) => goal.linked_habit_ids?.includes(h.id))
   const cat = GOAL_CATEGORIES.find((c) => c.key === goal.category)
-  const milestonesDoneCount = goal.goal_milestones.filter((m) => m.done).length
+  const total = goal.goal_milestones.length
+  const doneCount = goal.goal_milestones.filter((m) => m.done).length
   const isComplete = goal.progress_pct >= 100
-  const panelId = `goal-panel-${goal.id}`
+
+  const [newMilestone, setNewMilestone] = useState('')
+  const [adding, setAdding] = useState(false)
+
+  async function submitMilestone() {
+    const title = newMilestone.trim()
+    if (!title || adding) return
+    setAdding(true)
+    const ok = await onAddMilestone(title)
+    setAdding(false)
+    if (ok) setNewMilestone('')
+  }
 
   return (
-    <article className={cn('relative min-w-0 overflow-hidden rounded-2xl border bg-gradient-to-br', tone.card)}>
-      {/* Header (tappable to expand) */}
-      <button type="button" onClick={onToggleExpand} aria-expanded={expanded} aria-controls={panelId}
-        className="pressable-dim block w-full p-4 text-left">
-        <div className="flex items-start gap-3">
-          <span className="flex-shrink-0 text-3xl leading-none" aria-hidden>{goal.emoji}</span>
+    <Sheet
+      open={open}
+      onClose={onClose}
+      title={<><span aria-hidden>{goal.emoji} </span>{goal.title}</>}
+    >
+      <div className="space-y-6">
+        {/* Summary */}
+        <div className="flex items-center gap-4">
+          <ProgressRing value={goal.progress_pct} size={84} strokeWidth={8}
+            color={isComplete ? '#34d399' : tone.ring}
+            label={`${goal.progress_pct}% complete`}>
+            <span className="text-xl font-bold tabular-nums text-foreground">
+              {goal.progress_pct}<span className="text-xs font-semibold text-muted-foreground">%</span>
+            </span>
+          </ProgressRing>
           <div className="min-w-0 flex-1">
-            {/* Type + category chips */}
-            <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-              <span className={cn('inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wider', tone.chip)}>
-                <span aria-hidden>{meta.emoji}</span> {meta.label}
-              </span>
-              {cat && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/5 px-2 py-0.5 text-[11px] text-muted-foreground">
-                  <span aria-hidden>{cat.emoji}</span> {cat.label}
-                </span>
-              )}
+            <p className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold uppercase tracking-wider">
+              <span className={tone.label}>{meta.label}</span>
+              {cat && <span className="text-muted-foreground">{cat.label}</span>}
               {isComplete && (
-                <span className="badge badge-green">
+                <span className="badge badge-green normal-case tracking-normal">
                   <Check size={11} aria-hidden /> Complete
                 </span>
               )}
-              {goal.ai_alignment && (
-                <span className={cn('inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[11px] font-bold tabular-nums',
-                  goal.ai_alignment.score >= 75 ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
-                  : goal.ai_alignment.score >= 50 ? 'border-gold/30 bg-gold/10 text-gold'
-                  : goal.ai_alignment.score >= 25 ? 'border-orange-500/30 bg-orange-500/10 text-orange-400'
-                  : 'border-red-500/30 bg-red-500/10 text-red-400'
-                )}>
-                  <Compass size={11} aria-hidden /> {goal.ai_alignment.score}% aligned
-                </span>
-              )}
-            </div>
-            <h3 className="break-words font-bold leading-tight text-foreground">{goal.title}</h3>
-            {goal.description && (
-              <p className="mt-1 line-clamp-2 break-words text-[13px] leading-snug text-muted-foreground">{goal.description}</p>
-            )}
-            {goal.deadline && (
-              <p className={cn('mt-1.5 flex items-center gap-1.5 text-xs tabular-nums',
-                daysLeft !== null && daysLeft < 0 ? 'text-red-400'
-                : daysLeft !== null && daysLeft < 7 ? 'text-orange-400'
-                : 'text-muted-foreground'
-              )}>
-                <Calendar size={12} className="flex-shrink-0" aria-hidden />
+            </p>
+            {goal.deadline ? (
+              <p className={cn('mt-1.5 flex items-start gap-1.5 text-sm tabular-nums',
+                isComplete ? 'text-muted-foreground'
+                  : daysLeft !== null && daysLeft < 0 ? 'text-red-400'
+                  : daysLeft !== null && daysLeft < 7 ? 'text-orange-400'
+                  : 'text-foreground')}>
+                <Calendar size={14} className="mt-0.5 flex-shrink-0" aria-hidden />
                 <span className="min-w-0">
-                  {new Date(goal.deadline + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}
-                  {daysLeft !== null && daysLeft > 0 && ` · ${daysLeft} day${daysLeft !== 1 ? 's' : ''} left`}
-                  {daysLeft !== null && daysLeft === 0 && ' · today'}
-                  {daysLeft !== null && daysLeft < 0 && ` · ${Math.abs(daysLeft)} day${Math.abs(daysLeft) !== 1 ? 's' : ''} overdue`}
+                  {formatDay(goal.deadline, { month: 'short', day: 'numeric', year: 'numeric' })}
+                  {!isComplete && daysLeft !== null && ` · ${deadlineText(daysLeft)}`}
                 </span>
+              </p>
+            ) : (
+              <p className="mt-1.5 text-sm text-muted-foreground">No deadline</p>
+            )}
+            {total > 0 && (
+              <p className="mt-1 text-xs tabular-nums text-muted-foreground">
+                {doneCount} of {total} milestone{total !== 1 ? 's' : ''} done
               </p>
             )}
           </div>
-          <div className="flex flex-shrink-0 flex-col items-end gap-1.5">
-            <span className={cn('text-lg font-bold leading-none tabular-nums',
-              isComplete ? 'text-emerald-400' : goal.progress_pct >= 50 ? 'text-gold' : 'text-foreground'
-            )}>{goal.progress_pct}%</span>
-            <ChevronDown size={18} aria-hidden
-              className={cn('text-muted-foreground transition-transform duration-200', expanded && 'rotate-180')} />
-          </div>
         </div>
 
-        {(goal.target_value != null || goal.goal_milestones.length > 0) && (
-          <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-            {/* Numeric progress, if set */}
-            {goal.target_value != null && (
-              <span className="flex items-center gap-1.5 font-semibold tabular-nums text-foreground">
-                <Target size={12} className="text-gold" aria-hidden />
-                {goal.current_value ?? 0} / {goal.target_value} {goal.unit ?? ''}
-              </span>
-            )}
-            {/* Milestone count */}
-            {goal.goal_milestones.length > 0 && (
-              <span className="tabular-nums text-muted-foreground">
-                {milestonesDoneCount} / {goal.goal_milestones.length} milestone{goal.goal_milestones.length !== 1 ? 's' : ''} done
-              </span>
-            )}
+        {goal.description && (
+          <p className="selectable break-words text-sm leading-relaxed text-muted-foreground">{goal.description}</p>
+        )}
+
+        {/* Numeric progress editor */}
+        {goal.target_value != null && (
+          <div>
+            <p className="section-header mb-2">Progress</p>
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={() => onUpdateNumeric(Math.max(0, (goal.current_value ?? 0) - 1))}
+                disabled={(goal.current_value ?? 0) <= 0}
+                aria-label="Decrease progress" className="icon-btn icon-btn-solid h-12 w-12">
+                <Minus size={18} aria-hidden />
+              </button>
+              <input type="number" inputMode="decimal" value={goal.current_value ?? 0}
+                aria-label="Current progress"
+                onChange={(e) => onUpdateNumeric(Math.max(0, Number(e.target.value) || 0))}
+                className="log-input min-w-0 flex-1 px-2 text-center font-bold tabular-nums" />
+              <button type="button" onClick={() => onUpdateNumeric((goal.current_value ?? 0) + 1)}
+                aria-label="Increase progress" className="icon-btn icon-btn-solid h-12 w-12">
+                <Plus size={18} aria-hidden />
+              </button>
+            </div>
+            <p className="mt-1.5 text-center text-xs tabular-nums text-muted-foreground">
+              of {goal.target_value} {goal.unit}
+            </p>
           </div>
         )}
 
-        {/* Progress bar */}
-        <div className="mt-3 h-2 w-full overflow-hidden rounded-full bg-white/10">
-          <div className={cn('h-full rounded-full bg-gradient-to-r transition-[width] duration-300', tone.bar)}
-            style={{ width: `${Math.min(100, Math.max(0, goal.progress_pct))}%` }} />
-        </div>
-      </button>
-
-      {/* Expanded content */}
-      {expanded && (
-        <div id={panelId} className="space-y-5 border-t border-white/10 p-4 anim-fade">
-          {error && <ErrorNotice message={error} onDismiss={onDismissError} />}
-
-          {/* Numeric progress editor */}
-          {goal.target_value != null && (
-            <div>
-              <p className="section-header mb-2">Progress</p>
-              <div className="flex items-center gap-2">
-                <button type="button" onClick={() => onUpdateNumeric(Math.max(0, (goal.current_value ?? 0) - 1))}
-                  aria-label="Decrease progress" className="icon-btn icon-btn-solid h-12 w-12">
-                  <Minus size={18} aria-hidden />
-                </button>
-                <input type="number" inputMode="decimal" value={goal.current_value ?? 0}
-                  aria-label="Current progress"
-                  onChange={(e) => onUpdateNumeric(Math.max(0, Number(e.target.value) || 0))}
-                  className="log-input min-w-0 flex-1 px-2 text-center font-bold tabular-nums" />
-                <button type="button" onClick={() => onUpdateNumeric((goal.current_value ?? 0) + 1)}
-                  aria-label="Increase progress" className="icon-btn icon-btn-solid h-12 w-12">
-                  <Plus size={18} aria-hidden />
-                </button>
-              </div>
-              <p className="mt-1.5 text-center text-xs tabular-nums text-muted-foreground">
-                / {goal.target_value} {goal.unit}
-              </p>
-            </div>
-          )}
-
-          {/* Milestones */}
-          {goal.goal_milestones.length > 0 && (
-            <div>
-              <p className="section-header mb-1">Milestones</p>
-              <div className="-mx-2">
-                {goal.goal_milestones.map((m) => (
-                  <button type="button" key={m.id} role="checkbox" aria-checked={m.done}
+        {/* Milestones */}
+        <div>
+          <div className="mb-1 flex items-baseline justify-between gap-3">
+            <p className="section-header">Milestones</p>
+            {total > 0 && (
+              <p className="text-xs text-muted-foreground sm:hidden">Swipe left to remove</p>
+            )}
+          </div>
+          {total > 0 && (
+            <div className="-mx-2">
+              {goal.goal_milestones.map((m) => (
+                <SwipeRow key={m.id} className="rounded-lg"
+                  end={{
+                    label: 'Remove', tone: 'red',
+                    icon: <Trash2 size={15} aria-hidden />,
+                    onAction: () => onRemoveMilestone(m),
+                  }}>
+                  <button type="button" role="checkbox" aria-checked={m.done}
                     onClick={() => onToggleMilestone(m.id, m.done)}
-                    className="pressable-dim flex min-h-[44px] w-full items-center gap-3 rounded-lg px-2 py-2 text-left">
-                    <span className={cn('flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-md border-2 transition-colors',
+                    className="pressable-dim flex min-h-[48px] w-full items-center gap-3 rounded-lg px-2 py-2 text-left">
+                    <span className={cn('flex h-6 w-6 flex-shrink-0 items-center justify-center rounded-full border-2 transition-colors duration-200',
                       m.done ? 'border-emerald-400 bg-emerald-400 text-navy' : 'border-white/30'
                     )} aria-hidden>
-                      {m.done && <Check size={14} strokeWidth={3} />}
+                      {m.done && <Check size={14} strokeWidth={3} className="anim-pop" />}
                     </span>
-                    <span className={cn('min-w-0 flex-1 break-words text-sm', m.done ? 'text-muted-foreground line-through' : 'text-foreground')}>
+                    <span className={cn('min-w-0 flex-1 break-words text-[15px] leading-snug',
+                      m.done ? 'text-muted-foreground line-through' : 'text-foreground')}>
                       {m.title}
                     </span>
                     {m.done && m.done_at && (
@@ -966,69 +1242,79 @@ function GoalCard({
                       </span>
                     )}
                   </button>
-                ))}
-              </div>
+                </SwipeRow>
+              ))}
             </div>
           )}
-
-          {/* Linked habits */}
-          {linkedHabitObjs.length > 0 && (
-            <div>
-              <p className="section-header mb-2">Linked habits</p>
-              <div className="flex flex-wrap gap-2">
-                {linkedHabitObjs.map((h) => (
-                  <div key={h.id} className="flex max-w-full items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-[13px]">
-                    <span aria-hidden>{h.emoji}</span>
-                    <span className="truncate text-foreground">{h.name}</span>
-                    {h.current_streak > 0 && (
-                      <span className="flex flex-shrink-0 items-center gap-0.5 tabular-nums text-orange-400">
-                        <Flame size={12} aria-hidden /> {h.current_streak}
-                      </span>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {/* AI Starter pack — suggested tasks + habits */}
-          <StarterPackCard goal={goal}
-            loading={generatingStarter}
-            addingKey={addingItemKey} addedKeys={addedItemKeys}
-            onGenerate={onGenerateStarter}
-            onDismiss={onDismissStarter}
-            onAddTask={onAddStarterTask}
-            onAddHabit={onAddStarterHabit} />
-
-          {/* AI Alignment */}
-          <AlignmentCard alignment={goal.ai_alignment} loading={analyzingAlignment} onCheck={onCheckAlignment} />
-
-          {/* AI Plan */}
-          {goal.ai_plan ? (
-            <div>
-              <p className="section-header mb-2">AI plan</p>
-              <div className="rounded-xl border border-primary/20 bg-primary/10 p-3">
-                <p className="whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">{goal.ai_plan}</p>
-              </div>
-            </div>
-          ) : (
-            <button type="button" onClick={onGeneratePlan} disabled={generatingPlan}
-              className="btn btn-block border border-gold/30 bg-gold/5 text-gold">
-              {generatingPlan
-                ? <Loader2 size={15} className="animate-spin" aria-hidden />
-                : <Sparkles size={15} aria-hidden />}
-              {generatingPlan ? 'Generating plan…' : 'Generate AI plan'}
+          <form className="mt-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); void submitMilestone() }}>
+            <input type="text" value={newMilestone} onChange={(e) => setNewMilestone(e.target.value)}
+              placeholder={total > 0 ? 'Add another step' : 'Break it into a first step'}
+              aria-label="New milestone" enterKeyHint="done" autoComplete="off" maxLength={200}
+              className="log-input min-w-0 flex-1" />
+            <button type="submit" disabled={!newMilestone.trim() || adding}
+              aria-label="Add milestone" className="icon-btn icon-btn-solid h-12 w-12 text-gold">
+              {adding ? <Loader2 size={18} className="animate-spin" aria-hidden /> : <Plus size={18} aria-hidden />}
             </button>
-          )}
-
-          <div className="flex justify-end border-t border-white/[0.08] pt-3">
-            <button type="button" onClick={onDelete} className="btn btn-ghost -mr-2 text-red-300">
-              <Trash2 size={15} aria-hidden /> Delete goal
-            </button>
-          </div>
+          </form>
         </div>
-      )}
-    </article>
+
+        {/* Linked habits */}
+        {linkedHabitObjs.length > 0 && (
+          <div>
+            <p className="section-header mb-2">Linked habits</p>
+            <div className="flex flex-wrap gap-2">
+              {linkedHabitObjs.map((h) => (
+                <div key={h.id} className="flex max-w-full items-center gap-1.5 rounded-full border border-white/10 bg-white/5 px-3 py-1.5 text-[13px]">
+                  <span aria-hidden>{h.emoji}</span>
+                  <span className="truncate text-foreground">{h.name}</span>
+                  {h.current_streak > 0 && (
+                    <span className="flex flex-shrink-0 items-center gap-0.5 tabular-nums text-orange-400">
+                      <Flame size={12} aria-hidden /> {h.current_streak}
+                    </span>
+                  )}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* AI Starter pack — suggested tasks + habits */}
+        <StarterPackCard goal={goal}
+          loading={generatingStarter}
+          addingKey={addingItemKey} addedKeys={addedItemKeys}
+          onGenerate={onGenerateStarter}
+          onDismiss={onDismissStarter}
+          onAddTask={onAddStarterTask}
+          onAddHabit={onAddStarterHabit} />
+
+        {/* AI Alignment */}
+        <AlignmentCard alignment={goal.ai_alignment} loading={analyzingAlignment} onCheck={onCheckAlignment} />
+
+        {/* AI Plan */}
+        {goal.ai_plan ? (
+          <div>
+            <p className="section-header mb-2">AI plan</p>
+            <div className="rounded-xl border border-primary/20 bg-primary/10 p-3">
+              <p className="selectable whitespace-pre-wrap break-words text-sm leading-relaxed text-foreground">{goal.ai_plan}</p>
+            </div>
+          </div>
+        ) : (
+          <button type="button" onClick={onGeneratePlan} disabled={generatingPlan}
+            className="btn btn-block border border-gold/30 bg-gold/5 text-gold">
+            {generatingPlan
+              ? <Loader2 size={15} className="animate-spin" aria-hidden />
+              : <Sparkles size={15} aria-hidden />}
+            {generatingPlan ? 'Generating plan…' : 'Generate AI plan'}
+          </button>
+        )}
+
+        <div className="flex justify-center border-t border-white/[0.08] pt-3">
+          <button type="button" onClick={onDelete} className="btn btn-ghost text-red-300">
+            <Trash2 size={15} aria-hidden /> Delete goal
+          </button>
+        </div>
+      </div>
+    </Sheet>
   )
 }
 
@@ -1120,7 +1406,7 @@ function AddButton({ added, adding, onClick, label, tone }: {
   return (
     <button type="button" onClick={onClick} disabled={added || adding}
       aria-label={added ? `${label} added` : `Add ${label}`}
-      className={cn('btn btn-sm flex-shrink-0 disabled:opacity-100',
+      className={cn('btn min-h-[44px] flex-shrink-0 px-3 text-[13px] disabled:opacity-100',
         added ? 'border border-emerald-500/30 bg-emerald-500/15 text-emerald-300'
           : tone === 'emerald' ? 'bg-emerald-500 text-white' : 'bg-cyan-500 text-white'
       )}>

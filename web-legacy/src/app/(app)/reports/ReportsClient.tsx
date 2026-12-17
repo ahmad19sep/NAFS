@@ -2,15 +2,17 @@
 
 import { aiModelLabel } from '@/lib/ai-model-label'
 
-import { useState } from 'react'
+import { useCallback, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import Link from 'next/link'
 import {
   ChevronLeft, ChevronRight, Printer, ExternalLink, FileText,
-  Sparkles, Loader2, RefreshCw,
+  Sparkles, Loader2, RefreshCw, Share2,
 } from 'lucide-react'
 import PageHeader from '@/components/ui/PageHeader'
 import EmptyState from '@/components/ui/EmptyState'
 import { cn } from '@/lib/utils'
+import ShareCardSheet from '../profile/_components/ShareCardSheet'
+import type { ShareCardSpec } from '../profile/_lib/share-card'
 import {
   prettyDate,
   type ReportData, type ReportPeriod, type AreaComparison, type Severity,
@@ -136,6 +138,63 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
   const [reviewNote, setReviewNote] = useState<string | null>(null)
   const [reviewError, setReviewError] = useState<string | null>(null)
 
+  // Day under the finger / pointer on the daily chart.
+  const [activeDate, setActiveDate] = useState<string | null>(null)
+  const activeDay = activeDate ? d.days.find((x) => x.date === activeDate) ?? null : null
+
+  function pickDay(e: ReactPointerEvent<HTMLDivElement>) {
+    const box = e.currentTarget.getBoundingClientRect()
+    if (box.width <= 0 || d.days.length === 0) return
+    const i = Math.floor(((e.clientX - box.left) / box.width) * d.days.length)
+    setActiveDate(d.days[Math.min(d.days.length - 1, Math.max(0, i))].date)
+  }
+
+  // Share card for this period
+  const [share, setShare] = useState<{ spec: ShareCardSpec; text: string; fileName: string } | null>(null)
+  const [shareOpen, setShareOpen] = useState(false)
+  const closeShare = useCallback(() => setShareOpen(false), [])
+
+  function openShare() {
+    const delta = d.score_delta
+    const caption = delta == null
+      ? undefined
+      : delta === 0
+        ? `Level with last ${unit}.`
+        : `${delta > 0 ? 'Up' : 'Down'} ${Math.abs(delta)} pts on last ${unit}.`
+    const kind = d.period === 'weekly' ? 'Weekly' : 'Monthly'
+    const spec: ShareCardSpec = {
+      name: d.user.name?.trim() || 'My NAFS',
+      subtitle: d.label,
+      eyebrow: `${kind} report`,
+      hero: { kind: 'number', value: String(d.avg_score), unit: '%', label: 'Average daily score' },
+      caption,
+      stats: [
+        { label: 'Days logged', value: `${d.days_logged}/${d.days_elapsed}` },
+        { label: 'Strong days', value: String(d.strong_days) },
+        { label: 'Best streak', value: `${d.best_streak}d` },
+      ],
+      chart: d.days.length > 0 ? {
+        title: 'Daily score',
+        note: d.best_day ? `Best ${d.best_day.weekday} ${d.best_day.score}%` : undefined,
+        bars: d.days.map((day) => ({
+          pct: day.logged ? day.score : null,
+          label: d.period === 'weekly' ? day.weekday.slice(0, 1) : undefined,
+          accent: day.logged && day.date === d.best_day?.date,
+        })),
+      } : undefined,
+      dateLabel: new Date().toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
+    }
+    const text =
+      `NAFS ${kind.toLowerCase()} report · ${d.label}\n\n` +
+      `Average daily score · ${d.avg_score}%\n` +
+      (caption ? `${caption}\n` : '') +
+      `Days logged · ${d.days_logged}/${d.days_elapsed}\n` +
+      `Strong days · ${d.strong_days}\n` +
+      `Best streak · ${d.best_streak}d`
+    setShare({ spec, text, fileName: `nafs-${d.period}-report-${d.start}` })
+    setShareOpen(true)
+  }
+
   async function writeReview() {
     if (writing) return
     setWriting(true); setReviewError(null); setReviewNote(null)
@@ -215,9 +274,14 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
     <div className="page-shell page-stack">
       <PageHeader
         title="Reports"
-        subtitle="Detailed progress you can print"
+        subtitle="Your week and month, in detail"
         backHref="/dashboard"
-        actions={<FileText size={20} className="mr-1 text-gold" aria-hidden />}
+        actions={d.days_logged > 0 ? (
+          <button type="button" onClick={openShare} aria-label={`Share this ${unit} as an image`}
+            className="icon-btn icon-btn-solid">
+            <Share2 size={18} aria-hidden />
+          </button>
+        ) : undefined}
       />
 
       <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
@@ -242,6 +306,15 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
             <p className="truncate text-[15px] font-semibold text-foreground">{d.label}</p>
             <p className="text-xs text-muted-foreground">
               {d.offset === 0 ? `This ${unit}` : d.offset === 1 ? `Last ${unit}` : `${d.offset} ${unit}s ago`}
+              {d.offset > 1 && (
+                <>
+                  {' · '}
+                  <Link href={href(d.period, 0)} scroll={false}
+                    className="relative font-semibold text-gold underline-offset-2 after:absolute after:-inset-x-3 after:-inset-y-3.5 after:content-[''] hover:underline">
+                    Back to now
+                  </Link>
+                </>
+              )}
             </p>
           </div>
           {d.offset === 0 ? (
@@ -280,15 +353,15 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
             )}
           </div>
         </div>
-        <div className="mt-4 grid grid-cols-3 gap-2 border-t border-white/10 pt-4 text-center">
+        <div className="mt-4 grid grid-cols-3 gap-2">
           {[
-            [`${d.days_logged}/${d.days_elapsed}`, 'Days logged'],
-            [`${d.strong_days}`, 'Strong days'],
-            [`${d.best_streak}d`, 'Best streak'],
+            [`${d.days_logged}/${d.days_elapsed}`, 'Logged'],
+            [`${d.strong_days}`, 'Strong'],
+            [`${d.best_streak}d`, 'Best run'],
           ].map(([v, l]) => (
-            <div key={l}>
-              <p className="text-lg font-bold leading-tight tabular-nums text-foreground">{v}</p>
-              <p className="text-[10px] uppercase tracking-wider text-muted-foreground">{l}</p>
+            <div key={l} className="stat-tile items-center px-1.5 text-center">
+              <span className="stat-value">{v}</span>
+              <span className="stat-label">{l}</span>
             </div>
           ))}
         </div>
@@ -456,9 +529,20 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
       {/* Daily score — one series, emphasis on the extremes */}
       {d.days.length > 0 && (
         <Card title="Daily score" note={`${d.strong_days} strong · ${d.weak_days} weak`}>
-          <div className="relative flex h-28 items-end gap-[3px] border-b border-white/15">
+          {/* Drag or hover across the bars to read any day. pan-y keeps the
+              page scrolling vertically from here. */}
+          <div
+            className="relative flex h-28 cursor-crosshair items-end gap-[3px] border-b border-white/15"
+            style={{ touchAction: 'pan-y' }}
+            data-no-ptr
+            role="img"
+            aria-label={`Daily scores from ${prettyDate(d.days[0].date)} to ${prettyDate(d.days[d.days.length - 1].date)}, average ${d.avg_score}%`}
+            onPointerDown={pickDay}
+            onPointerMove={(e) => { if (e.pointerType === 'mouse' || e.buttons > 0 || e.pressure > 0) pickDay(e) }}
+            onPointerLeave={(e) => { if (e.pointerType === 'mouse') setActiveDate(null) }}
+          >
             {d.avg_score > 0 && (
-              <div className="pointer-events-none absolute inset-x-0 border-t border-white/20"
+              <div className="pointer-events-none absolute inset-x-0 border-t border-dashed border-white/20"
                 style={{ bottom: `${clamp(d.avg_score)}%` }}>
                 <span className="absolute right-0 -top-3.5 rounded bg-background px-1 text-[10px] tabular-nums text-muted-foreground">
                   avg {d.avg_score}%
@@ -467,26 +551,40 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
             )}
             {d.days.map((day) => {
               const emph = day.logged && (day.date === d.best_day?.date || day.date === d.worst_day?.date)
+              const dim = activeDay != null && activeDay.date !== day.date
               return (
-                <div key={day.date} className="flex h-full flex-1 flex-col justify-end"
-                  title={`${day.weekday} ${prettyDate(day.date)} — ${day.logged ? day.score + '%' : 'not logged'}`}>
-                  <div className="rounded-t"
+                <div key={day.date} className="flex h-full flex-1 flex-col justify-end">
+                  <div className="rounded-t transition-opacity duration-150"
                     style={{
                       height: `${Math.max(2, clamp(day.score))}%`,
                       background: day.logged ? (emph ? ACCENT : NOW) : TRACK,
+                      opacity: dim ? 0.4 : 1,
                     }} />
                 </div>
               )
             })}
           </div>
-          <div className="mt-1.5 flex justify-between gap-2 text-[10px] tabular-nums text-muted-foreground">
-            <span>{prettyDate(d.days[0].date)}</span>
-            {d.best_day && d.worst_day && (
-              <span style={{ color: ACCENT }}>
-                best {d.best_day.weekday} {d.best_day.score}% · low {d.worst_day.weekday} {d.worst_day.score}%
-              </span>
+          <div className="mt-1.5 flex min-h-[18px] items-center justify-between gap-2 text-[11px] tabular-nums text-muted-foreground" aria-live="polite">
+            {activeDay ? (
+              <>
+                <span className="font-semibold text-foreground">
+                  {activeDay.weekday} {prettyDate(activeDay.date)}
+                </span>
+                <span className="font-semibold" style={{ color: activeDay.logged ? NOW : undefined }}>
+                  {activeDay.logged ? `${activeDay.score}%` : 'Not logged'}
+                </span>
+              </>
+            ) : (
+              <>
+                <span>{prettyDate(d.days[0].date)}</span>
+                {d.best_day && d.worst_day && (
+                  <span className="min-w-0 truncate" style={{ color: ACCENT }}>
+                    best {d.best_day.weekday} {d.best_day.score}% · low {d.worst_day.weekday} {d.worst_day.score}%
+                  </span>
+                )}
+                <span>{prettyDate(d.days[d.days.length - 1].date)}</span>
+              </>
             )}
-            <span>{prettyDate(d.days[d.days.length - 1].date)}</span>
           </div>
         </Card>
       )}
@@ -589,7 +687,7 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
           <div className="grid grid-cols-3 gap-2">
             {[
               ['Avg sleep', d.health.avg_sleep == null ? '—' : `${d.health.avg_sleep}h`, ''],
-              ['Avg steps', d.health.avg_steps == null ? '—' : Math.round(d.health.avg_steps).toLocaleString(), ''],
+              ['Avg steps', d.health.avg_steps == null ? '—' : Math.round(d.health.avg_steps).toLocaleString('en-US'), ''],
               ['Exercise', `${d.health.exercise_days}d`, `${d.health.exercise_minutes} min`],
               ['Avg water', d.health.avg_water == null ? '—' : String(d.health.avg_water), 'glasses/day'],
               ['Avg mood', d.health.avg_mood == null ? '—' : `${d.health.avg_mood}/10`, ''],
@@ -661,7 +759,7 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
       <div className="h-14" aria-hidden />
 
       {/* Print bar — floats above the dock on phones, above the page edge on desktop */}
-      <div className="pointer-events-none fixed bottom-dock left-sidebar right-0 z-40 px-4 md:px-6">
+      <div className="pointer-events-none fixed bottom-dock left-sidebar right-0 z-30 px-4 md:px-6">
         <div className="pointer-events-auto mx-auto flex max-w-xl gap-2 rounded-2xl border border-white/10 bg-popover p-2 shadow-[0_10px_30px_rgba(0,0,0,0.45)]">
           <button type="button" onClick={print} disabled={printing} aria-busy={printing}
             className="btn btn-gold min-w-0 flex-1">
@@ -675,6 +773,15 @@ export default function ReportsClient({ report: d, initialReview, deepModel }: P
           </button>
         </div>
       </div>
+
+      <ShareCardSheet
+        open={shareOpen}
+        onClose={closeShare}
+        spec={share?.spec ?? null}
+        title={`Share this ${unit}`}
+        fileName={share?.fileName ?? 'nafs-report'}
+        text={share?.text ?? ''}
+      />
     </div>
   )
 }

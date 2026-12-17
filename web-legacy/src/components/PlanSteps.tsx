@@ -4,6 +4,8 @@ import { useRef, useState } from 'react'
 import Link from 'next/link'
 import { Check, Loader2, AlertCircle, Square, CheckSquare } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { toast } from '@/components/ui/Toast'
+import { haptic } from '@/components/ui/haptic'
 import { describeProposal, proposalToCreateBody, type PlanProposal, type RecoveryPlan } from '@/lib/plan'
 
 /**
@@ -88,8 +90,15 @@ export default function PlanSteps({
     }
     setBusy(false)
     onCreated?.()
-    if (next.every((s, i) => !selected[i] || s === 'added')) setDone(true)
-    else setError('Some steps were not added. Tap Add again to retry just those.')
+    const added = next.filter((s) => s === 'added').length
+    if (next.every((s, i) => !selected[i] || s === 'added')) {
+      setDone(true)
+      haptic('success')
+      toast.success('Plan in place', { description: `${added} ${added === 1 ? 'step' : 'steps'} added.` })
+    } else {
+      haptic('error')
+      setError('Some steps were not added. Tap Add again to retry just those.')
+    }
   }
 
   const toAdd = plan.steps.filter((_, i) => selected[i] && status[i] !== 'added').length

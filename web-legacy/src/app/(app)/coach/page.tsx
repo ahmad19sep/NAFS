@@ -1,9 +1,19 @@
 import { createClient } from '@/lib/supabase/server'
 import { requireUser } from '@/lib/supabase/require-user'
-import CoachClient from './CoachClient'
+import CoachClient, { type CoachTab } from './CoachClient'
 import { deepProvider } from '@/lib/ai'
 
-export default async function CoachPage() {
+const TAB_KEYS: readonly CoachTab[] = ['pull', 'tribunal', 'chat', 'letters']
+
+export default async function CoachPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ tab?: string | string[] }>
+}) {
+  // /coach?tab=chat opens straight onto the conversation.
+  const { tab } = await searchParams
+  const initialTab = TAB_KEYS.find((k) => k === tab) ?? 'pull'
+
   const supabase = await createClient()
   const user = await requireUser(supabase)
 
@@ -52,6 +62,7 @@ export default async function CoachPage() {
       lastConversation={conversations}
       growthReview={growth ?? null}
       deepModel={deepProvider()}
+      initialTab={initialTab}
     />
   )
 }
